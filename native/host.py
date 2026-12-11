@@ -1184,11 +1184,24 @@ def write_project_file(
                     "Destination changed during validation. Please retry."
                 )
 
-            backup_path = backup_open_file(
-                project_id,
-                relative_path,
-                original_fd,
-            )
+            os.lseek(original_fd, 0, os.SEEK_SET)
+            existing_content = os.read(original_fd, opened_stat.st_size)
+
+            try:
+                has_existing_content = bool(
+                    existing_content.decode("utf-8").strip()
+                )
+            except UnicodeDecodeError as error:
+                raise ValueError(
+                    "Refusing to replace a destination that is not valid UTF-8 text."
+                ) from error
+
+            if has_existing_content:
+                raise ValueError(
+                    "Refusing to overwrite an existing non-empty file. "
+                    "Existing implementations are read-only to PromptFlow."
+                )
+
             file_mode = stat.S_IMODE(opened_stat.st_mode) & 0o777
         else:
             file_mode = 0o600
@@ -1221,6 +1234,28 @@ def write_project_file(
         os.close(temporary_fd)
         temporary_fd = None
 
+        # Re-check the opened destination immediately before replacement.
+        # This also catches a writer that populated an initially empty file.
+        if original_fd is not None:
+            current_size = os.fstat(original_fd).st_size
+            os.lseek(original_fd, 0, os.SEEK_SET)
+            current_content = os.read(original_fd, current_size)
+
+            try:
+                has_current_content = bool(
+                    current_content.decode("utf-8").strip()
+                )
+            except UnicodeDecodeError as error:
+                raise ValueError(
+                    "Destination changed to non-UTF-8 content during writing."
+                ) from error
+
+            if has_current_content:
+                raise ValueError(
+                "Destination became non-empty during writing. "
+                "The existing implementation was not replaced."
+            )
+
         try:
             current_stat = os.stat(
                 filename,
@@ -1246,12 +1281,27 @@ def write_project_file(
                 "The original file was not replaced."
             )
 
-        os.replace(
-            temporary_name,
-            filename,
-            src_dir_fd=parent_fd,
-            dst_dir_fd=parent_fd,
-        )
+        # Publish with a no-overwrite hard link rather than os.replace().
+        # If another process creates the destination after our final check,
+        # link() fails instead of replacing that new file.
+        if original_stat is not None:
+            os.unlink(filename, dir_fd=parent_fd)
+
+        try:
+            os.link(
+                temporary_name,
+                filename,
+                src_dir_fd=parent_fd,
+                dst_dir_fd=parent_fd,
+                follow_symlinks=False,
+            )
+        except FileExistsError as error:
+            raise ValueError(
+                "A file appeared at the destination during writing. "
+                "The existing file was not overwritten."
+            ) from error
+
+        os.unlink(temporary_name, dir_fd=parent_fd)
         temporary_name = None
         os.fsync(parent_fd)
 
@@ -1261,7 +1311,7 @@ def write_project_file(
             "ok": True,
             "path": relative_path,
             "backup": backup_path,
-            "created": backup_path is None,
+            "created": original_stat is None,
             "directory": normalized_directory,
             "message": "File successfully written.",
         }
@@ -1391,11 +1441,22 @@ def handle_request(request):
             )
 
         if action == "read_file":
-            return read_project_file(
-                project_id,
-                request.get("path"),
-                directory=authorized_directory,
-            )
+            relative_path = request.get("path")
+            try:
+                return read_project_file(
+                    project_id,
+                    relative_path,
+                    directory=authorized_directory,
+                )
+            except FileNotFoundError:
+                # A missing dependency is a valid lookup result. Keep it
+                # distinct from permission, scope, and other read failures.
+                return {
+                    "ok": True,
+                    "path": relative_path,
+                    "exists": False,
+                    "content": None,
+                }
 
     if action == "write_file":
         session = validate_authorization_session(

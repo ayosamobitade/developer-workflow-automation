@@ -54,8 +54,8 @@ function formatProjectTree(projectTree) {
     }
 
     return [
-        "PROJECT FILE TREE",
-        "=================",
+        "MODEL FILE TREE",
+        "===============",
         filteredTree.trim(),
     ].join("\n");
 }
@@ -65,6 +65,10 @@ function formatSourceFiles(task, sourceContents, sourcePaths = {}) {
     const sections = [];
 
     for (const source of task.sources) {
+        // The model-only tree is rendered once in its dedicated section.
+        // Never include the unfiltered project tree again as a source file.
+        if (source.type === "project_tree") continue;
+
         const content = sourceContents[source.id];
 
         if (!content?.trim()) {
@@ -101,6 +105,30 @@ function formatSourceFiles(task, sourceContents, sourcePaths = {}) {
     }
 
     return sections.join("\n\n");
+}
+
+
+function formatExistingImplementations(existingFiles = {}) {
+    const entries = Object.entries(existingFiles);
+    if (!entries.length) return "";
+
+    return [
+        "EXISTING IMPLEMENTATIONS (READ-ONLY CONTEXT)",
+        "==============================================",
+        "These files already contain implementations and are protected project files.",
+        "Treat every existing implementation below as read-only reference context. Do not rewrite, modify, regenerate, or return any of these files.",
+        "Use their contents to understand project conventions and to build compatible missing outputs. Generate only the outputs explicitly listed under EXPECTED OUTPUTS; those destinations were missing or empty when inspected.",
+        "Return complete contents for the requested missing outputs, not patches or abbreviated snippets.",
+        "",
+        ...entries.flatMap(([key, file]) => [
+            `EXISTING OUTPUT: ${key}`,
+            `Existing path: ${file.path}`,
+            "```python",
+            file.content,
+            "```",
+            "",
+        ]),
+    ].join("\n");
 }
 
 
@@ -227,6 +255,7 @@ export function generateWorkflowPrompt({
     sourceContents = {},
     sourcePaths = {},
     destinationHints = {},
+    existingFiles = {},
     additionalInstructions = "",
     definition = DJANGO_MODEL_WORKFLOW,
 }) {
@@ -305,6 +334,8 @@ export function generateWorkflowPrompt({
             ),
         ].join("\n"),
 
+        formatExistingImplementations(existingFiles),
+
         [
             "EXPECTED OUTPUTS",
             "================",
@@ -355,7 +386,14 @@ export function generateWorkflowPrompt({
         "10. Preserve all Python indentation using four spaces per indentation level.",
         "11. Do not include explanations, commentary, or Markdown headings between output markers.",
         "12. Never generate, modify, or include Python __init__.py files.",
-        "13. If a requirement is ambiguous or necessary information is missing, explain the issue instead of inventing implementation details.",
+        "13. If a required project source file is missing from the supplied sources and the project tree, do not invent its contents or silently omit it.",
+        "14. In that case, stop before generating the requested deliverables and return this exact dependency request block with valid JSON between the markers:",
+        "<<<PROMPTFLOW_DEPENDENCY_REQUEST_START>>>",
+        '{"path": "project/relative/path/to/file.py", "reason": "Why this file is required", "requiredFor": "Which requested output needs it"}',
+        "<<<PROMPTFLOW_DEPENDENCY_REQUEST_END>>>",
+        "15. Request one dependency file at a time. PromptFlow will retrieve it if it exists, or ask you to generate and save it if it is missing, then resend the original task with the file contents.",
+        "16. Do not ask the user to paste a project file that PromptFlow can read through the connected native project.",
+        "17. Only use project-relative paths. Never request absolute paths, paths containing .., or __init__.py files.",
     ].join("\n"));
 
     return sections.join("\n\n");

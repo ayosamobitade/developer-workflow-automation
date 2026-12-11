@@ -3,13 +3,7 @@ const TREE_BRANCH_PATTERN = /^(.*?)(?:├── |└── )(.*)$/u;
 /**
  * Parses output from the Linux `tree` command.
  *
- * Supports:
- * - Normal tree output.
- * - `tree -F` output, where directories end with /.
- * - Nested directory structures.
- *
- * @param {string} treeText
- * @param {{ includeInitFiles?: boolean }} options
+ * Supports normal tree output, tree -F output, and nested directories.
  */
 export function parseFileTree(treeText, options = {}) {
     const { includeInitFiles = false } = options;
@@ -27,59 +21,38 @@ export function parseFileTree(treeText, options = {}) {
 
     for (const line of lines) {
         const match = line.match(TREE_BRANCH_PATTERN);
-
         if (!match) continue;
 
         const [, prefix, rawName] = match;
-
         const depth = Math.floor(prefix.length / 4);
-
         const name = rawName.trim();
 
         if (!name || name === "." || name === "..") continue;
-
-        entries.push({
-            name,
-            depth,
-        });
+        entries.push({ name, depth });
     }
 
     if (!entries.length) {
-        throw new Error(
-            "No files were detected. Paste output from the Linux tree command."
-        );
+        throw new Error("No files were detected. Paste output from the Linux tree command.");
     }
 
     const directoryStack = [];
     const files = [];
 
     entries.forEach((entry, index) => {
-        while (directoryStack.length > entry.depth) {
-            directoryStack.pop();
-        }
+        while (directoryStack.length > entry.depth) directoryStack.pop();
 
         const isExplicitDirectory = entry.name.endsWith("/");
-
         const nextEntry = entries[index + 1];
-
-        const hasChildren =
-            nextEntry && nextEntry.depth > entry.depth;
-
+        const hasChildren = nextEntry && nextEntry.depth > entry.depth;
         const name = entry.name.replace(/\/$/, "");
-
-        const relativePath = [
-            ...directoryStack,
-            name,
-        ].join("/");
+        const relativePath = [...directoryStack, name].join("/");
 
         if (isExplicitDirectory || hasChildren) {
             directoryStack.push(name);
             return;
         }
 
-        if (!includeInitFiles && name === "__init__.py") {
-            return;
-        }
+        if (!includeInitFiles && name === "__init__.py") return;
 
         files.push({
             id: relativePath,

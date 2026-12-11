@@ -32,7 +32,14 @@ import {
 
 import {
     resolveWorkflowDestinations,
+    resolveWorkflowOutputDestination,
 } from "./workflowDestinationService.js";
+
+import {
+    extractDependencyRequest,
+    normalizeDependencyPath,
+    buildDependencyContextPrompt,
+} from "./dependencyResolutionService.js";
 
 import {
     validateWorkflowOutputs,
@@ -47,6 +54,14 @@ import {
     isInitFilePath,
     filterProjectTree,
 } from "./workflowPathUtils.js";
+
+
+export const MAX_PROMPT_TOKENS = 24000;
+const CHARS_PER_ESTIMATED_TOKEN = 3.5;
+
+export function estimatePromptTokens(prompt) {
+    return Math.ceil(String(prompt || "").length / CHARS_PER_ESTIMATED_TOKEN);
+}
 
 
 function assertFunction(value, name) {
@@ -108,6 +123,216 @@ function getSourceMode(source, overrides = {}) {
     return source.preparation?.mode || "full";
 }
 
+
+
+function getResponseText(response) {
+    return typeof response === "string"
+        ? response
+        : response?.response?.text;
+}
+
+
+function inferDependencyTask(dependencyPath, definition, workflow) {
+    const patterns = [
+        {
+            taskId: "create_model",
+            outputId: "model",
+            match: dependencyPath.match(/^(?!.*\/tests\/)(.*?)(?:^|\/)models\/(.+\/)?([^/]+)\.py$/),
+        },
+        {
+            taskId: "create_factory_and_model_test",
+            outputId: "model_factory",
+            match: dependencyPath.match(/^(.*?)(?:^|\/)tests\/factories\/([^/]+)_factory\.py$/),
+        },
+        {
+            taskId: "create_factory_and_model_test",
+            outputId: "model_test",
+            match: dependencyPath.match(/^(.*?)(?:^|\/)tests\/models\/test_([^/]+)\.py$/),
+        },
+        {
+            taskId: "create_selector",
+            outputId: "selector",
+            match: dependencyPath.match(/^(?!.*\/tests\/)(.*?)(?:^|\/)selectors\/(.+\/)?([^/]+)_selector\.py$/),
+        },
+        {
+            taskId: "create_selector_test",
+            outputId: "selector_test",
+            match: dependencyPath.match(/^(.*?)(?:^|\/)tests\/selectors\/(.+\/)?test_([^/]+)_selector\.py$/),
+        },
+        {
+            taskId: "create_service",
+            outputId: "service",
+            match: dependencyPath.match(/^(?!.*\/tests\/)(.*?)(?:^|\/)services\/(.+\/)?([^/]+)_service\.py$/),
+        },
+        {
+            taskId: "create_service_test",
+            outputId: "service_test",
+            match: dependencyPath.match(/^(.*?)(?:^|\/)tests\/services\/(.+\/)?test_([^/]+)_service\.py$/),
+        },
+    ];
+
+    const match = patterns.find((item) => item.match);
+    if (!match) return null;
+
+    const task = definition.tasks.find((item) => item.id === match.taskId);
+    const output = task?.outputs.find((item) => item.id === match.outputId);
+    if (!task || !output) return null;
+
+    const groups = match.match;
+    let appRoot = "";
+    let modelGroup = "";
+    let modelName = "";
+
+    if (match.taskId === "create_model") {
+        appRoot = groups[1].replace(/\/$/, "");
+        modelGroup = (groups[2] || "").replace(/\/$/, "");
+        modelName = groups[3];
+    } else if (
+        match.taskId === "create_selector" ||
+        match.taskId === "create_selector_test" ||
+        match.taskId === "create_service" ||
+        match.taskId === "create_service_test"
+    ) {
+        appRoot = groups[1].replace(/\/$/, "");
+        modelGroup = (groups[2] || "").replace(/\/$/, "");
+        modelName = groups[3];
+    } else {
+        appRoot = groups[1].replace(/\/$/, "");
+        modelName = groups[2];
+        const selectedPath = workflow.input?.modelPath || "";
+        const selectedName = selectedPath.split("/").at(-1)?.replace(/\.py$/i, "");
+        if (selectedName === modelName) {
+            const segments = selectedPath.split("/");
+            const modelsIndex = segments.lastIndexOf("models");
+            if (modelsIndex >= 0) {
+                appRoot = segments.slice(0, modelsIndex).join("/");
+                modelGroup = segments.slice(modelsIndex + 1, -1).join("/");
+            }
+        }
+    }
+
+    const modelPath = [
+        appRoot,
+        "models",
+        modelGroup,
+        `${modelName}.py`,
+    ].filter(Boolean).join("/");
+
+    const selectorPath = [
+        appRoot,
+        "selectors",
+        modelGroup,
+        `${modelName}_selector.py`,
+    ].filter(Boolean).join("/");
+
+    const servicePath = [
+        appRoot,
+        "services",
+        modelGroup,
+        `${modelName}_service.py`,
+    ].filter(Boolean).join("/");
+
+    const sourcePaths = {
+        model: modelPath,
+        selector: selectorPath,
+        service: servicePath,
+    };
+
+    const selectedModelPath = (workflow.input?.modelPath || "").replace(/\\/g, "/");
+    const dependencyModelPath = modelPath.replace(/\\/g, "/");
+    const usesSelectedModel = selectedModelPath === dependencyModelPath;
+
+    const sourceOutputIds = {
+        model: ["create_model", "model"],
+        selector: ["create_selector", "selector"],
+        service: ["create_service", "service"],
+    };
+
+    const dependencyTask = {
+        ...task,
+        sources: task.sources.map((source) => {
+            if (source.type === "project_tree") return source;
+
+            // Prefer the current workflow's already-generated implementation
+            // when this dependency belongs to the selected model.
+            const sourceOutput = sourceOutputIds[source.id];
+            if (usesSelectedModel && sourceOutput) {
+                const output = workflow.tasks
+                    ?.find((item) => item.id === sourceOutput[0])
+                    ?.outputs?.find((item) => item.id === sourceOutput[1]);
+                if (typeof output?.content === "string" && output.content.trim()) {
+                    return source;
+                }
+            }
+
+            const path = sourcePaths[source.id];
+            if (!path) {
+                throw new Error(
+                    `Cannot infer the source path for dependency "${source.id}" required by "${dependencyPath}".`
+                );
+            }
+            return {
+                ...source,
+                type: "project_file",
+                path,
+            };
+        }),
+    };
+
+    return {
+        task: dependencyTask,
+        output,
+    };
+}
+
+function findDependencyOutput({
+    workflow,
+    definition,
+    dependencyPath,
+    projectFiles,
+}) {
+    const matches = [];
+
+    for (const task of definition.tasks) {
+        for (const output of task.outputs || []) {
+            const destination = resolveWorkflowOutputDestination({
+                workflow,
+                taskId: task.id,
+                outputId: output.id,
+                projectFiles,
+                projectTree: workflow.input?.projectTree || "",
+                explicitDestinations: workflow.explicitDestinations || {},
+            });
+
+            if (
+                destination.path &&
+                normalizeDependencyPath(destination.path) === dependencyPath
+            ) {
+                matches.push({ task, output });
+            }
+        }
+    }
+
+    if (matches.length > 1) {
+        throw new Error(
+            `Dependency path "${dependencyPath}" matches more than one workflow output.`
+        );
+    }
+
+    if (matches.length === 1) return matches[0];
+
+    const inferred = inferDependencyTask(
+        dependencyPath,
+        definition,
+        workflow
+    );
+
+    if (inferred) return inferred;
+
+    throw new Error(
+        `PromptFlow does not have a normal file-generation instruction for dependency "${dependencyPath}". The file type could not be identified safely.`
+    );
+}
 
 async function loadTaskSources({
     workflow,
@@ -374,6 +599,7 @@ function assertNoIncompleteWrittenOutputs({
 
     const writtenOutput = task.outputs.find(
         (output) =>
+            output.required !== false &&
             output.status === WORKFLOW_OUTPUT_STATUS.WRITTEN
     );
 
@@ -590,19 +816,22 @@ export function createWorkflowExecutionController({
                 return workflow;
             }
 
-            // An empty placeholder may receive generated content,
-            // but a previously written output must never be overwritten.
             if (
-                existingFile.content.trim() !== "" ||
                 taskOutput.status === WORKFLOW_OUTPUT_STATUS.WRITTEN
             ) {
                 throw new Error(
-                    `Recovery conflict: "${destination}" already contains different content. The file was not overwritten.`
+                    `Recovery conflict: "${destination}" was previously written by this workflow but now contains different content. It was not overwritten.`
                 );
             }
 
-            // Empty or whitespace-only file:
-            // continue below to the normal write operation.
+            if (existingFile.content.trim() !== "") {
+                throw new Error(
+                    `Protected-file conflict: "${destination}" already contains a non-empty implementation. PromptFlow will not replace it.`
+                );
+            }
+
+            // Empty files may be populated. Non-empty files are immutable
+            // workflow inputs and are never authorized for replacement.
         }
 
 
@@ -663,6 +892,256 @@ export function createWorkflowExecutionController({
     }
 
 
+
+    async function sendPromptWithDependencies({
+        prompt,
+        workflow,
+        definition,
+        readFile,
+        writeFile,
+        listFiles,
+        sendPrompt,
+        sourceModes,
+        shouldStop,
+        emit,
+        tabId,
+        taskId,
+        persist,
+        preserveOriginalPrompt = true,
+        resolvedPaths = new Set(),
+    }) {
+        if (
+            preserveOriginalPrompt &&
+            workflow.input.dependencyResolution?.taskId === taskId &&
+            typeof workflow.input.dependencyResolution.originalPrompt === "string"
+        ) {
+            // A retry after interruption must use the exact instruction that
+            // originally triggered dependency resolution.
+            prompt = workflow.input.dependencyResolution.originalPrompt;
+        } else if (preserveOriginalPrompt) {
+            workflow.input.dependencyResolution = {
+                taskId,
+                originalPrompt: prompt,
+                status: "resolving",
+                dependencies: [],
+            };
+            await persist(tabId, workflow);
+        }
+
+        const response = await sendPrompt(prompt);
+        assertNotStopped(shouldStop);
+
+        const responseText = getResponseText(response);
+        if (typeof responseText !== "string" || !responseText.trim()) {
+            throw new Error("ChatGPT returned an empty or invalid response.");
+        }
+
+        const request = extractDependencyRequest(responseText);
+        if (!request) return responseText;
+
+        const dependencyPath = normalizeDependencyPath(request.path);
+        if (resolvedPaths.has(dependencyPath)) {
+            throw new Error(
+                `ChatGPT requested dependency "${dependencyPath}" more than once without progressing. Dependency resolution was stopped to prevent an infinite loop.`
+            );
+        }
+        if (resolvedPaths.size >= 12) {
+            throw new Error("Dependency resolution exceeded the limit of 12 files.");
+        }
+        resolvedPaths.add(dependencyPath);
+
+        workflow.input.dependencyResolution.requestedPath = dependencyPath;
+        workflow.input.dependencyResolution.status = "dependency_requested";
+        await persist(tabId, workflow);
+
+        emit("dependency_requested", {
+            path: dependencyPath,
+            reason: request.reason,
+            requiredFor: request.requiredFor,
+        });
+
+        let dependency = await readFile(dependencyPath);
+
+        // Only a confirmed "not found" result may enter the create path.
+        // A read/permission error must never be mistaken for an empty file.
+        if (
+            dependency &&
+            dependency.exists !== false &&
+            typeof dependency.content !== "string"
+        ) {
+            throw new Error(
+                dependency.error ||
+                `Could not safely inspect dependency file "${dependencyPath}".`
+            );
+        }
+
+        let dependencyContent = dependency?.content || "";
+
+        if (!dependencyContent.trim()) {
+            emit("dependency_generation_started", {
+                path: dependencyPath,
+                wasEmpty: Boolean(dependency && typeof dependency.content === "string"),
+            });
+
+            const projectFiles = normalizeFileList(await listFiles());
+            assertNotStopped(shouldStop);
+
+            const { task, output } = findDependencyOutput({
+                workflow,
+                definition,
+                dependencyPath,
+                projectFiles: [...projectFiles],
+            });
+
+            // Reuse the exact task-specific instruction and source contract
+            // already used by the normal workflow, but request only this output.
+            const dependencyTask = {
+                ...task,
+                outputs: [output],
+            };
+            const dependencyDefinition = {
+                ...definition,
+                tasks: definition.tasks.map((item) =>
+                    item.id === task.id ? dependencyTask : item
+                ),
+            };
+
+            const { sourceContents, sourcePaths } = await loadTaskSources({
+                workflow,
+                task: dependencyTask,
+                readFile,
+                sourceModes,
+            });
+
+            const dependencyPrompt = generateWorkflowPrompt({
+                workflow,
+                taskId: task.id,
+                sourceContents,
+                sourcePaths,
+                destinationHints: {
+                    [output.id]: dependencyPath,
+                },
+                additionalInstructions: [
+                    "DEPENDENCY SUBTASK SCOPE",
+                    request.reason ? `Why this dependency is required: ${request.reason}` : "",
+                    request.requiredFor ? `Used by: ${request.requiredFor}` : "",
+                    "Generate ONLY the single requested dependency output listed below. The normal task instruction may describe other outputs; do not generate, modify, or return any of those other outputs during this dependency subtask.",
+                    `Only output ID: ${output.id}`,
+                    `Only destination path: ${dependencyPath}`,
+                    "Use the normal task instruction and supplied source files for this one output. Return it using the exact output markers supplied in EXPECTED OUTPUTS.",
+                ].join("\n"),
+                definition: dependencyDefinition,
+            });
+
+            const generatedResponse = await sendPromptWithDependencies({
+                prompt: dependencyPrompt,
+                workflow,
+                definition,
+                readFile,
+                writeFile,
+                listFiles,
+                sendPrompt,
+                sourceModes,
+                shouldStop,
+                emit,
+                tabId,
+                taskId: taskId,
+                persist,
+                preserveOriginalPrompt: false,
+                resolvedPaths,
+            });
+
+            const generated = extractWorkflowOutputs({
+                response: generatedResponse,
+                taskId: task.id,
+                definition: dependencyDefinition,
+            }).outputs.find((item) => item.outputId === output.id);
+
+            if (!generated || !generated.content.trim()) {
+                throw new Error(
+                    `ChatGPT did not generate valid content for dependency "${dependencyPath}".`
+                );
+            }
+
+            const writeResult = await writeFile(
+                dependencyPath,
+                generated.content
+            );
+            if (writeResult && typeof writeResult === "object" && writeResult.ok === false) {
+                throw new Error(
+                    writeResult.error ||
+                    `Could not save generated dependency "${dependencyPath}".`
+                );
+            }
+
+            dependency = await readFile(dependencyPath);
+            if (
+                !dependency ||
+                typeof dependency.content !== "string" ||
+                dependency.content !== generated.content
+            ) {
+                throw new Error(
+                    `Generated dependency "${dependencyPath}" could not be verified after saving.`
+                );
+            }
+
+            dependencyContent = dependency.content;
+            emit("dependency_generation_completed", {
+                path: dependencyPath,
+                taskId: task.id,
+                outputId: output.id,
+            });
+        } else {
+            emit("dependency_file_found", {
+                path: dependencyPath,
+                contentLength: dependencyContent.length,
+            });
+        }
+
+        assertNotStopped(shouldStop);
+
+        workflow.input.dependencyResolution.dependencies.push({
+            path: dependencyPath,
+            reason: request.reason,
+            requiredFor: request.requiredFor,
+            content: dependencyContent,
+        });
+        workflow.input.dependencyResolution.requestedPath = null;
+        workflow.input.dependencyResolution.status = "source_ready";
+        await persist(tabId, workflow);
+
+        // The dependency is a separate ChatGPT message. Do not append its
+        // contents to the original prompt: resend that exact prompt next.
+        await sendPrompt(
+            buildDependencyContextPrompt(request, dependencyContent)
+        );
+        assertNotStopped(shouldStop);
+
+        emit("dependency_provided", {
+            path: dependencyPath,
+            originalPromptResent: true,
+        });
+
+        return sendPromptWithDependencies({
+            prompt,
+            workflow,
+            definition,
+            readFile,
+            writeFile,
+            listFiles,
+            sendPrompt,
+            sourceModes,
+            shouldStop,
+            emit,
+            tabId,
+            taskId,
+            persist,
+            preserveOriginalPrompt,
+            resolvedPaths,
+        });
+    }
+
+
     async function executeTask({
         tabId,
         workflow: initialWorkflow,
@@ -670,7 +1149,7 @@ export function createWorkflowExecutionController({
         sourceModes = {},
         additionalInstructions = "",
     }) {
-        const taskDefinition = getTaskDefinition(
+        const fullTaskDefinition = getTaskDefinition(
             definition,
             taskId
         );
@@ -681,6 +1160,108 @@ export function createWorkflowExecutionController({
             definition
         );
 
+        // Re-inspect every previously discovered non-empty output immediately
+        // before execution. Existing implementations are seeded as protected,
+        // already-written outputs; only missing/empty outputs are generated.
+        const existingOutputIds = new Set();
+
+        for (const outputDefinition of fullTaskDefinition.outputs || []) {
+            const key = `${taskId}.${outputDefinition.id}`;
+            const snapshot = workflow.input?.existingFiles?.[key];
+
+            if (!snapshot?.path) continue;
+
+            const current = await readFile(snapshot.path);
+
+            if (
+                current &&
+                current.exists !== false &&
+                typeof current.content !== "string"
+            ) {
+                throw new Error(
+                    current.error ||
+                    `Could not safely inspect existing implementation "${snapshot.path}".`
+                );
+            }
+
+            const content = typeof current?.content === "string"
+                ? current.content
+                : "";
+
+            if (!content.trim()) {
+                delete workflow.input.existingFiles[key];
+                continue;
+            }
+
+            const taskInstance = getTaskInstance(workflow, taskId);
+            const outputInstance = taskInstance.outputs.find(
+                (item) => item.id === outputDefinition.id
+            );
+
+            if (
+                outputInstance.status === WORKFLOW_OUTPUT_STATUS.WRITTEN
+            ) {
+                if (outputInstance.content !== content) {
+                    throw new Error(
+                        `Protected implementation "${snapshot.path}" changed after it was recorded. It was not overwritten; refresh the workflow plan before continuing.`
+                    );
+                }
+                outputInstance.required = false;
+                existingOutputIds.add(outputDefinition.id);
+                continue;
+            }
+
+            workflow = storeWorkflowOutput(workflow, {
+                taskId,
+                outputId: outputDefinition.id,
+                content,
+            });
+
+            workflow = validateWorkflowOutput(workflow, {
+                taskId,
+                outputId: outputDefinition.id,
+            });
+
+            workflow = assignWorkflowOutputDestination(workflow, {
+                taskId,
+                outputId: outputDefinition.id,
+                path: snapshot.path,
+                confirmed: true,
+            });
+
+            workflow = markWorkflowOutputWritten(workflow, {
+                taskId,
+                outputId: outputDefinition.id,
+            });
+
+            const seededTask = getTaskInstance(workflow, taskId);
+            seededTask.outputs.find(
+                (item) => item.id === outputDefinition.id
+            ).required = false;
+
+            workflow.input.existingFiles[key] = {
+                path: snapshot.path,
+                content,
+            };
+            existingOutputIds.add(outputDefinition.id);
+        }
+
+        // A multi-output stage can resume partially: existing outputs remain
+        // protected, while ChatGPT receives only the outputs still missing.
+        const taskDefinition = {
+            ...fullTaskDefinition,
+            outputs: fullTaskDefinition.outputs.filter(
+                (output) => !existingOutputIds.has(output.id)
+            ),
+        };
+
+        const executionDefinition = {
+            ...definition,
+            tasks: definition.tasks.map((task) =>
+                task.id === taskId ? taskDefinition : task
+            ),
+        };
+
         await persist(tabId, workflow);
 
         emit("task_started", {
@@ -690,6 +1271,19 @@ export function createWorkflowExecutionController({
 
         try {
             assertNotStopped(shouldStop);
+
+            if (!taskDefinition.outputs.length) {
+                workflow = completeWorkflowTask(workflow, taskId);
+                await persist(tabId, workflow);
+
+                emit("existing_implementation_skipped", {
+                    taskId,
+                    paths: fullTaskDefinition.outputs.map((output) =>
+                        workflow.input.existingFiles[`${taskId}.${output.id}`]?.path
+                    ),
+                });
+                return workflow;
+            }
 
             /*
              * RECOVERY CHECK
@@ -771,30 +1365,132 @@ export function createWorkflowExecutionController({
 
                 assertNotStopped(shouldStop);
 
-                // 2. Generate the ChatGPT prompt.
-                const prompt = generateWorkflowPrompt({
+                // 2. Generate the prompt and automatically reduce temporary
+                // Python source context if it exceeds the conservative budget.
+                const existingFilesForTask = Object.fromEntries(
+                    (fullTaskDefinition.outputs || [])
+                        .map((output) => {
+                            const key = `${taskId}.${output.id}`;
+                            const existing = workflow.input?.existingFiles?.[key];
+                            return existing ? [key, existing] : null;
+                        })
+                        .filter(Boolean)
+                );
+
+                let prompt = generateWorkflowPrompt({
                     workflow,
                     taskId,
                     sourceContents,
                     sourcePaths,
+                    existingFiles: existingFilesForTask,
                     additionalInstructions,
-                    definition,
+                    definition: executionDefinition,
                 });
+
+                const initialPromptSize = estimatePromptTokens(prompt);
+                let compacted = false;
+
+                if (initialPromptSize > MAX_PROMPT_TOKENS) {
+                    const compactedSourceModes = {
+                        ...sourceModes,
+                    };
+
+                    for (const source of taskDefinition.sources || []) {
+                        const sourcePath = sourcePaths[source.id] || source.path || "";
+                        const isPythonSource =
+                            source.type !== "project_tree" &&
+                            String(sourcePath).toLowerCase().endsWith(".py");
+
+                        if (isPythonSource) {
+                            compactedSourceModes[source.id] =
+                                taskId === "create_selector_test" &&
+                                source.id === "model"
+                                    ? "model_contract"
+                                    : "compact";
+                        }
+                    }
+
+                    const compactedSources = await loadTaskSources({
+                        workflow,
+                        task: taskDefinition,
+                        readFile,
+                        sourceModes: compactedSourceModes,
+                    });
+
+                    const compactedExistingFiles = Object.fromEntries(
+                        Object.entries(existingFilesForTask).map(([key, file]) => [
+                            key,
+                            {
+                                ...file,
+                                content: prepareSourceContent({
+                                    content: file.content,
+                                    path: file.path,
+                                    mode: "compact",
+                                }).content,
+                            },
+                        ])
+                    );
+
+                    const compactedPrompt = generateWorkflowPrompt({
+                        workflow,
+                        taskId,
+                        sourceContents: compactedSources.sourceContents,
+                        sourcePaths: compactedSources.sourcePaths,
+                        existingFiles: compactedExistingFiles,
+                        additionalInstructions,
+                        definition: executionDefinition,
+                    });
+
+                    const compactedTokens = estimatePromptTokens(compactedPrompt);
+
+                    emit("prompt_compaction", {
+                        taskId,
+                        initialEstimatedTokens: initialPromptSize,
+                        compactedEstimatedTokens: compactedTokens,
+                        sourceCount: Object.keys(compactedSources.sourceContents).length,
+                    });
+
+                    if (compactedTokens < initialPromptSize) {
+                        prompt = compactedPrompt;
+                        compacted = true;
+                    }
+                }
+
+                const estimatedTokens = estimatePromptTokens(prompt);
+
+                if (estimatedTokens > MAX_PROMPT_TOKENS) {
+                    throw new Error(
+                        `Prompt for task "${taskId}" is too large (${estimatedTokens.toLocaleString()} estimated tokens; budget ${MAX_PROMPT_TOKENS.toLocaleString()}). PromptFlow compacted temporary Python source copies by removing comments, top-level tests, blank lines and trailing whitespace. For create_selector_test, it also reduced the model source to a structural contract while retaining fields, relationships, constraints, metadata and method signatures. Reduce the selected source context or split the task; original project files were not changed.`
+                    );
+                }
 
                 emit("prompt_ready", {
                     taskId,
                     promptLength: prompt.length,
+                    estimatedTokens,
+                    compacted,
                 });
 
-                // 3. Send the prompt and wait for completion.
-                const response = await sendPrompt(prompt);
+                // 3. Send the prompt. If ChatGPT requests dependencies,
+                // resolve them as separate messages and resend this exact prompt.
+                const responseText = await sendPromptWithDependencies({
+                    prompt,
+                    workflow,
+                    definition,
+                    readFile,
+                    writeFile,
+                    listFiles,
+                    sendPrompt,
+                    sourceModes,
+                    shouldStop,
+                    emit,
+                    tabId,
+                    taskId,
+                    persist,
+                    preserveOriginalPrompt: true,
+                });
 
                 assertNotStopped(shouldStop);
-
-                const responseText =
-                    typeof response === "string"
-                        ? response
-                        : response?.response?.text;
 
                 if (
                     typeof responseText !== "string" ||
@@ -809,7 +1505,7 @@ export function createWorkflowExecutionController({
                 const extracted = extractWorkflowOutputs({
                     response: responseText,
                     taskId,
-                    definition,
+                    definition: executionDefinition,
                 });
 
                 if (
@@ -829,7 +1525,7 @@ export function createWorkflowExecutionController({
                 const destinations = resolveWorkflowDestinations({
                     workflow,
                     taskId,
-                    definition,
+                    definition: executionDefinition,
                     projectFiles,
                     projectTree: workflow.input?.projectTree || "",
                     explicitDestinations:
@@ -926,7 +1622,7 @@ export function createWorkflowExecutionController({
                 const validation = validateWorkflowOutputs({
                     taskId,
                     outputs: outputsForValidation,
-                    definition,
+                    definition: executionDefinition,
                 });
 
                 if (!validation.valid) {
@@ -1036,6 +1732,13 @@ export function createWorkflowExecutionController({
             }
 
             assertNotStopped(shouldStop);
+
+            // Preserve the dependency-resolution outcome with the task state.
+            if (workflow.input?.dependencyResolution?.taskId === taskId) {
+                workflow.input.dependencyResolution.status = "completed";
+                workflow.input.dependencyResolution.requestedPath = null;
+                await persist(tabId, workflow);
+            }
 
             // Complete only after every required output is written.
             workflow = completeWorkflowTask(

@@ -4,6 +4,8 @@
 // const RESPONSE_CHECK_INTERVAL_MS = 250;
 
 
+// const RESPONSE_TIMEOUT_MS = 10 * 60 * 1000;
+
 // function isVisible(element) {
 //     if (!element) return false;
 
@@ -744,289 +746,45 @@
 //  */
 
 
-// async function handlePromptMessage(message) {
-//     const shouldSend =
-//         message.type === "PROMPTFLOW_INSERT_AND_SEND" ||
-//         message.type === "PROMPTFLOW_INSERT_AND_WAIT";
-
-//     const shouldWait =
-//         message.type === "PROMPTFLOW_INSERT_AND_WAIT";
-
-//     const prompt = message.prompt;
-
-//     if (
-//         typeof prompt !== "string" ||
-//         !prompt.trim()
-//     ) {
-//         return {
-//             success: false,
-//             error: "The prompt is empty.",
-//         };
-//     }
-
-//     const editor = findChatGPTComposer();
-
-//     if (!editor) {
-//         return {
-//             success: false,
-//             error:
-//                 "Could not find ChatGPT's message composer. Make sure ChatGPT is open and the page has finished loading.",
-//         };
-//     }
-
-//     try {
-//         if (
-//             shouldWait &&
-//             isChatGPTGenerating()
-//         ) {
-//             return {
-//                 success: false,
-//                 error:
-//                     "ChatGPT is already generating a response. Wait for it to finish before starting another workflow task.",
-//             };
-//         }
-
-//         // Capture the previous response before submitting.
-//         const previousSnapshot = shouldWait
-//             ? (() => {
-//                 const messages = getAssistantMessages();
-//                 const latestMessage = messages.length
-//                     ? messages[messages.length - 1]
-//                     : null;
-
-//                 return {
-//                     element: latestMessage,
-//                     count: messages.length,
-//                     text: getAssistantMessageText(latestMessage),
-//                 };
-//             })()
-//             : null;
-
-//             insertIntoComposer(editor, prompt);
-
-//             await new Promise((resolve) =>
-//                 setTimeout(resolve, 300)
-//             );
-
-//             const composerText =
-//                 editor instanceof HTMLTextAreaElement
-//                     ? editor.value
-//                     : editor.innerText || editor.textContent || "";
-
-//             const normalizeText = (value) =>
-//                 value.replace(/\s+/g, " ").trim();
-
-//             const expectedText = normalizeText(prompt);
-//             const actualText = normalizeText(composerText);
-
-//             if (
-//                 !actualText.includes(
-//                     expectedText.slice(0, Math.min(80, expectedText.length))
-//                 )
-//             ) {
-//                 return {
-//                     success: false,
-//                     error:
-//                         "Prompt insertion could not be verified in ChatGPT's active composer.",
-//                 };
-//             }
-
-//         if (!shouldSend) {
-//             return {
-//                 success: true,
-//                 message: "Prompt inserted into ChatGPT.",
-//             };
-//         }
-
-//         if (!editor.isConnected) {
-//             return {
-//                 success: false,
-//                 error:
-//                     "The ChatGPT composer changed before the prompt could be sent.",
-//             };
-//         }
-
-//         const sendButton = await waitForSendButton(editor);
-
-//         if (!sendButton) {
-//             return {
-//                 success: false,
-//                 error:
-//                     "The prompt was inserted, but ChatGPT's Send button could not be found.",
-//             };
-//         }
-
-//         sendButton.click();
-
-//         if (!shouldWait) {
-//             return {
-//                 success: true,
-//                 message:
-//                     "Prompt inserted and sent to ChatGPT.",
-//             };
-//         }
-
-//         // const response = await waitForAssistantResponse({
-//         //     previousSnapshot,
-//         //     timeout: message.timeout || RESPONSE_TIMEOUT_MS,
-//         // });
-
-//         const response = await waitForAssistantResponse({
-//             previousSnapshot,
-//             expectedOutputIds: getExpectedOutputIds(prompt),
-//             timeout: message.timeout || RESPONSE_TIMEOUT_MS,
-//         });
-
-//         return {
-//             success: true,
-//             message:
-//                 "ChatGPT completed its response.",
-//             response,
-//         };
-
-//     } catch (error) {
-//         console.error(
-//             "[PromptFlow] Prompt processing error:",
-//             error
-//         );
-
-//         return {
-//             success: false,
-//             error:
-//                 error.message ||
-//                 "An error occurred while processing the prompt.",
-//         };
-//     }
-// }
-
-
-// /*
-//  * EXTENSION MESSAGE LISTENER
-//  */
-
-
-// browser.runtime.onMessage.addListener((message) => {
-//     const supportedTypes = [
-//         "PROMPTFLOW_INSERT_PROMPT",
-//         "PROMPTFLOW_INSERT_AND_SEND",
-//         "PROMPTFLOW_INSERT_AND_WAIT",
-//     ];
-
-//     if (!supportedTypes.includes(message?.type)) {
-//         return undefined;
-//     }
-
-//     return handlePromptMessage(message);
-// });
-
-
-
-
-const RESPONSE_TIMEOUT_MS = 10 * 60 * 1000;
-const RESPONSE_START_TIMEOUT_MS = 2 * 60 * 1000;
-const RESPONSE_OBSERVER_READY_TIMEOUT_MS = 10000;
-
-const STREAM_BRIDGE_SOURCE = "PROMPTFLOW_MAIN_WORLD";
-const STREAM_CONTENT_SOURCE = "PROMPTFLOW_CONTENT";
-
-let responseObserverReady = false;
-let responseObserverReadyWaiters = [];
-
-let activeResponseCapture = null;
-
-
-/*
- * CHATGPT COMPOSER
- */
-
+// const RESPONSE_TIMEOUT_MS = 10 * 60 * 1000;
 
 function isVisible(element) {
     if (!element) return false;
-
     const style = window.getComputedStyle(element);
     const rect = element.getBoundingClientRect();
-
-    return (
-        style.display !== "none" &&
+    return style.display !== "none" &&
         style.visibility !== "hidden" &&
         rect.width > 0 &&
-        rect.height > 0
-    );
+        rect.height > 0;
 }
-
 
 function findChatGPTComposer() {
     const selectors = [
         "#prompt-textarea",
         '[data-testid="prompt-textarea"]',
-        '[contenteditable="true"][role="textbox"][aria-label="Ask ChatGPT"]',
-        '[contenteditable="true"][role="textbox"][aria-label="Ask anything"]',
         '[contenteditable="true"][role="textbox"]',
         "form textarea",
     ];
+    const candidates = [...new Set(
+        selectors.flatMap((selector) => [...document.querySelectorAll(selector)])
+    )];
 
-    const candidates = new Set();
-
-    for (const selector of selectors) {
-        document.querySelectorAll(selector).forEach((element) => {
-            candidates.add(element);
-        });
-    }
-
-    const validCandidates = [...candidates].filter((element) => {
-        const rect = element.getBoundingClientRect();
-
-        if (
-            !isVisible(element) ||
-            rect.bottom <= 0 ||
-            rect.top >= window.innerHeight ||
-            rect.right <= 0 ||
-            rect.left >= window.innerWidth
-        ) {
-            return false;
-        }
-
-        if (
-            element.closest(
-                ".writing-block-editor, [data-markdown-copy-content='true'], .cm-content"
-            )
-        ) {
-            return false;
-        }
-
-        if (
-            element.matches("textarea") &&
-            (element.disabled || element.readOnly)
-        ) {
-            return false;
-        }
-
-        return (
-            element.isContentEditable ||
-            element.matches("textarea")
-        );
-    });
-
-    validCandidates.sort((a, b) => {
-        const aIsComposer =
-            a.getAttribute("aria-label") === "Ask ChatGPT";
-
-        const bIsComposer =
-            b.getAttribute("aria-label") === "Ask ChatGPT";
-
-        if (aIsComposer !== bIsComposer) {
-            return aIsComposer ? -1 : 1;
-        }
-
-        return (
-            b.getBoundingClientRect().bottom -
-            a.getBoundingClientRect().bottom
-        );
-    });
-
-    return validCandidates[0] || null;
+    return candidates
+        .filter((element) => {
+            if (!isVisible(element) || !element.isConnected) return false;
+            if (element.matches("textarea") && (element.disabled || element.readOnly)) return false;
+            if (element.closest(".cm-content, [data-markdown-copy-content='true']")) return false;
+            return element.isContentEditable || element instanceof HTMLTextAreaElement;
+        })
+        .sort((a, b) => {
+            const aPreferred = a.id === "prompt-textarea" ||
+                a.getAttribute("data-testid") === "prompt-textarea";
+            const bPreferred = b.id === "prompt-textarea" ||
+                b.getAttribute("data-testid") === "prompt-textarea";
+            if (aPreferred !== bPreferred) return aPreferred ? -1 : 1;
+            return b.getBoundingClientRect().bottom - a.getBoundingClientRect().bottom;
+        })[0] || null;
 }
-
 
 function insertIntoComposer(editor, prompt) {
     editor.focus();
@@ -1035,56 +793,35 @@ function insertIntoComposer(editor, prompt) {
         const setter = Object.getOwnPropertyDescriptor(
             HTMLTextAreaElement.prototype,
             "value"
-        ).set;
-
+        )?.set;
+        if (!setter) throw new Error("ChatGPT's text composer cannot be updated.");
         setter.call(editor, prompt);
-
-        editor.dispatchEvent(
-            new InputEvent("input", {
-                bubbles: true,
-                inputType: "insertText",
-                data: prompt,
-            })
-        );
-
-        editor.dispatchEvent(
-            new Event("change", { bubbles: true })
-        );
-
+        editor.dispatchEvent(new InputEvent("input", {
+            bubbles: true,
+            inputType: "insertText",
+            data: prompt,
+        }));
+        editor.dispatchEvent(new Event("change", { bubbles: true }));
         return;
     }
 
     const selection = window.getSelection();
     const range = document.createRange();
-
     range.selectNodeContents(editor);
-
     selection.removeAllRanges();
     selection.addRange(range);
 
-    const inserted = document.execCommand(
-        "insertText",
-        false,
-        prompt
-    );
-
+    const inserted = document.execCommand("insertText", false, prompt);
     if (!inserted) {
-        editor.replaceChildren(
-            document.createTextNode(prompt)
-        );
-
-        editor.dispatchEvent(
-            new InputEvent("input", {
-                bubbles: true,
-                inputType: "insertText",
-                data: prompt,
-            })
-        );
+        editor.replaceChildren(document.createTextNode(prompt));
+        editor.dispatchEvent(new InputEvent("input", {
+            bubbles: true,
+            inputType: "insertText",
+            data: prompt,
+        }));
     }
-
-    editor.focus();
+    editor.dispatchEvent(new InputEvent("input", { bubbles: true, inputType: "insertText", data: prompt }));
 }
-
 
 function findSendButton(editor) {
     const selectors = [
@@ -1093,549 +830,531 @@ function findSendButton(editor) {
         'button[aria-label="Send prompt"]',
         'button[aria-label="Send message"]',
         'button[aria-label="Send"]',
-        'button[type="submit"]',
     ];
-
     let current = editor;
-
-    for (let depth = 0; current && depth < 10; depth++) {
+    for (let depth = 0; current && depth < 10; depth += 1, current = current.parentElement) {
         for (const selector of selectors) {
-            const buttons = current.querySelectorAll(selector);
-
-            for (const button of buttons) {
-                const rect = button.getBoundingClientRect();
-
-                if (
-                    isVisible(button) &&
-                    rect.bottom > 0 &&
-                    rect.top < window.innerHeight &&
-                    !button.disabled &&
-                    button.getAttribute("aria-disabled") !== "true"
-                ) {
-                    return button;
-                }
-            }
+            const button = [...current.querySelectorAll(selector)].find((candidate) =>
+                isVisible(candidate) &&
+                !candidate.disabled &&
+                candidate.getAttribute("aria-disabled") !== "true"
+            );
+            if (button) return button;
         }
-
-        current = current.parentElement;
     }
-
     return null;
 }
 
-
-async function waitForSendButton(editor, timeout = 3000) {
+async function waitForSendButton(editor, timeout = 5000) {
     const startedAt = Date.now();
-
-    while (
-        Date.now() - startedAt < timeout &&
-        editor.isConnected
-    ) {
+    while (Date.now() - startedAt < timeout && editor.isConnected) {
         const button = findSendButton(editor);
-
-        if (button) {
-            return button;
-        }
-
-        await new Promise((resolve) =>
-            setTimeout(resolve, 100)
-        );
+        if (button) return button;
+        await new Promise((resolve) => setTimeout(resolve, 100));
     }
-
     return null;
 }
-
-
-/*
- * GENERATION STATE
- *
- * This is only used to prevent starting a new task
- * while ChatGPT is already generating.
- */
-
 
 function findStopGeneratingButton() {
     const selectors = [
-        'button[aria-label="Stop"]',
         'button[data-testid*="stop" i]',
         'button[aria-label*="stop" i]',
         'button[title*="stop" i]',
     ];
-
     for (const selector of selectors) {
-        const buttons = document.querySelectorAll(selector);
-
-        for (const button of buttons) {
-            if (isVisible(button) && !button.disabled) {
-                return button;
-            }
-        }
+        const button = [...document.querySelectorAll(selector)].find(
+            (candidate) => isVisible(candidate) && !candidate.disabled
+        );
+        if (button) return button;
     }
-
     return null;
 }
-
 
 function isChatGPTGenerating() {
     return Boolean(findStopGeneratingButton());
 }
 
-
 /*
- * MAIN-WORLD STREAM OBSERVER BRIDGE
+ * RESPONSE RECOVERY
+ *
+ * If the network stream reports an error, inspect the rendered answer
+ * before resending the original prompt.
  */
+// Maximum time allowed for ChatGPT to finish one response.
+const RESPONSE_TIMEOUT_MS = 10 * 60 * 1000;
+const RESPONSE_RECOVERY_STABILITY_MS = 4000;
+const RESPONSE_RECOVERY_START_TIMEOUT_MS = 60000;
+const MAX_RESPONSE_ATTEMPTS = 3;
 
+function getExpectedOutputIds(prompt) {
+    if (typeof prompt !== "string") return [];
+    const matches = prompt.matchAll(/<<<PROMPTFLOW_OUTPUT_START:([^>\r\n]+)>>>/g);
+    return [...new Set(Array.from(matches, (match) => match[1].trim()).filter(Boolean))];
+}
 
-function postToStreamObserver(type, payload = {}) {
-    window.postMessage(
-        {
-            source: STREAM_CONTENT_SOURCE,
-            type,
-            ...payload,
-        },
-        location.origin
+function getAssistantMessages() {
+    const messages = Array.from(
+        document.querySelectorAll('[data-message-author-role="assistant"]')
+    ).filter(isVisible);
+    if (messages.length) return messages;
+
+    return Array.from(document.querySelectorAll("main h4"))
+        .filter((heading) => heading.innerText?.trim() === "ChatGPT said:")
+        .map((heading) => heading.parentElement)
+        .filter(Boolean)
+        .filter(isVisible);
+}
+
+function getAssistantMessageText(element) {
+    if (!element) return "";
+    const clone = element.cloneNode(true);
+    const originalSurfaces = Array.from(element.querySelectorAll('[class*="CodeSurface"]'));
+    const clonedSurfaces = Array.from(clone.querySelectorAll('[class*="CodeSurface"]'));
+
+    for (let index = 0; index < clonedSurfaces.length; index += 1) {
+        const originalContent = originalSurfaces[index]?.querySelector(".cm-content");
+        const clonedSurface = clonedSurfaces[index];
+        if (!originalContent || !clonedSurface) continue;
+
+        const editorView = originalContent.cmView?.view;
+        if (editorView?.state?.doc) {
+            const pre = document.createElement("pre");
+            pre.textContent = editorView.state.doc.toString();
+            clonedSurface.replaceWith(pre);
+        }
+    }
+
+    return (clone.innerText || clone.textContent || "").trim();
+}
+
+function getAssistantSnapshot() {
+    const messages = getAssistantMessages();
+    const element = messages.at(-1) || null;
+    return {
+        element,
+        count: messages.length,
+        text: getAssistantMessageText(element),
+    };
+}
+
+function hasCompleteWorkflowOutput(responseText, expectedOutputIds) {
+    if (typeof responseText !== "string" || !responseText.trim()) return false;
+    if (!expectedOutputIds.length) return true;
+
+    return expectedOutputIds.every((outputId) => {
+        const startMarker = "<<<PROMPTFLOW_OUTPUT_START:" + outputId + ">>>";
+        const endMarker = "<<<PROMPTFLOW_OUTPUT_END:" + outputId + ">>>";
+        if (
+            responseText.split(startMarker).length - 1 !== 1 ||
+            responseText.split(endMarker).length - 1 !== 1
+        ) return false;
+
+        const startPosition = responseText.indexOf(startMarker);
+        const endPosition = responseText.indexOf(endMarker);
+
+        if (endPosition <= startPosition + startMarker.length) {
+            return false;
+        }
+
+        return Boolean(
+            responseText
+                .slice(startPosition + startMarker.length, endPosition)
+                .trim()
+        );
+    });
+}
+
+function hasCompleteDependencyRequest(responseText) {
+    if (typeof responseText !== "string" || !responseText.trim()) return false;
+
+    const startMarker = "<<<PROMPTFLOW_DEPENDENCY_REQUEST_START>>>";
+    const endMarker = "<<<PROMPTFLOW_DEPENDENCY_REQUEST_END>>>";
+
+    if (
+        responseText.split(startMarker).length - 1 !== 1 ||
+        responseText.split(endMarker).length - 1 !== 1
+    ) {
+        return false;
+    }
+
+    const start = responseText.indexOf(startMarker) + startMarker.length;
+    const end = responseText.indexOf(endMarker, start);
+    if (end <= start) return false;
+
+    let request;
+    try {
+        request = JSON.parse(responseText.slice(start, end).trim());
+    } catch {
+        return false;
+    }
+
+    if (typeof request?.path !== "string" || !request.path.trim()) {
+        return false;
+    }
+
+    const path = request.path.trim().replace(/\\/g, "/");
+    const segments = path.split("/");
+
+    return Boolean(
+        !path.startsWith("/") &&
+        !/^[A-Za-z]:/.test(path) &&
+        segments.every((segment) => segment && segment !== "." && segment !== "..") &&
+        segments.at(-1) !== "__init__.py"
     );
 }
 
-
-function waitForResponseObserver() {
-    if (responseObserverReady) {
-        return Promise.resolve();
-    }
-
-    return new Promise((resolve, reject) => {
-        const waiter = {
-            resolve,
-            reject,
-        };
-
-        responseObserverReadyWaiters.push(waiter);
-
-        postToStreamObserver("PING");
-
-        setTimeout(() => {
-            const index =
-                responseObserverReadyWaiters.indexOf(waiter);
-
-            if (index !== -1) {
-                responseObserverReadyWaiters.splice(index, 1);
-
-                reject(
-                    new Error(
-                        "PromptFlow's MAIN-world response observer is unavailable. Reload the ChatGPT tab and try again."
-                    )
-                );
-            }
-        }, RESPONSE_OBSERVER_READY_TIMEOUT_MS);
-    });
+function hasCompleteWorkflowResponse(responseText, expectedOutputIds) {
+    // A dependency request is a complete control-flow response, not a
+    // malformed implementation. Return it immediately so the dependency
+    // resolver can fetch/generate the file before the original prompt resumes.
+    return (
+        hasCompleteDependencyRequest(responseText) ||
+        hasCompleteWorkflowOutput(responseText, expectedOutputIds)
+    );
 }
 
-
-function finishResponseCapture(error, response) {
-    const capture = activeResponseCapture;
-
-    if (!capture) return;
-
-    activeResponseCapture = null;
-
-    clearTimeout(capture.timeoutTimer);
-
-    if (error) {
-        capture.reject(error);
-    } else {
-        capture.resolve(response);
-    }
+function delay(milliseconds) {
+    return new Promise((resolve) => setTimeout(resolve, milliseconds));
 }
 
-
-function handleStreamObserverMessage(event) {
-    if (
-        event.source !== window ||
-        event.origin !== location.origin
-    ) {
-        return;
-    }
-
-    const message = event.data;
-
-    if (message?.source !== STREAM_BRIDGE_SOURCE) {
-        return;
-    }
-
-    // MAIN-world observer is ready.
-    if (message.type === "READY") {
-        responseObserverReady = true;
-
-        const waiters = responseObserverReadyWaiters;
-        responseObserverReadyWaiters = [];
-
-        for (const waiter of waiters) {
-            waiter.resolve();
-        }
-
-        return;
-    }
-
-    // Retrieve the active response capture.
-    const capture = activeResponseCapture;
-
-    if (!capture) {
-        return;
-    }
-
-    // Ignore messages belonging to another capture.
-    if (message.captureId !== capture.captureId) {
-        return;
-    }
-
-    // MAIN-world observer has successfully armed this capture.
-    if (message.type === "ARMED") {
-        capture.resolveArmed?.();
-        capture.resolveArmed = null;
-
-        console.info(
-            "[PromptFlow] MAIN observer confirmed capture is armed.",
-            {
-                captureId: capture.captureId,
-            }
-        );
-
-        return;
-    }
-
-    // ChatGPT's conversation response has started.
-    if (message.type === "STARTED") {
-        if (capture.started) {
-            return;
-        }
-
-        capture.started = true;
-
-        clearTimeout(capture.timeoutTimer);
-
-        capture.timeoutTimer = setTimeout(() => {
-            finishResponseCapture(
-                new Error(
-                    "Timed out while waiting for ChatGPT to complete its response."
-                )
-            );
-        }, capture.responseTimeout);
-
-        return;
-    }
-
-    // ChatGPT's response has completed.
-    if (message.type === "COMPLETE") {
-        const response = message.response;
-
-        if (
-            !response ||
-            typeof response.text !== "string" ||
-            !response.text.trim()
-        ) {
-            finishResponseCapture(
-                new Error(
-                    "PromptFlow received an empty or invalid captured response."
-                )
-            );
-
-            return;
-        }
-
-        finishResponseCapture(null, response);
-        return;
-    }
-
-    // Response capture failed.
-    if (message.type === "ERROR") {
-        finishResponseCapture(
-            new Error(
-                message.error ||
-                "ChatGPT response capture failed."
-            )
-        );
-    }
-}
-
-window.addEventListener(
-    "message",
-    handleStreamObserverMessage
-);
-
-
-
-async function createResponseCapture({
-    responseTimeout = RESPONSE_TIMEOUT_MS,
-} = {}) {
-    if (activeResponseCapture) {
-        throw new Error(
-            "A PromptFlow response capture is already active."
-        );
-    }
-
-    await waitForResponseObserver();
-
+function createResponseCapture({ responseTimeout = RESPONSE_TIMEOUT_MS } = {}) {
     const captureId = crypto.randomUUID();
-
-    let resolveCapture;
-    let rejectCapture;
-    let resolveArmed;
+    let settled = false;
+    let resolveResponse;
+    let rejectResponse;
+    let resolveReady;
+    let rejectReady;
 
     const promise = new Promise((resolve, reject) => {
-        resolveCapture = resolve;
-        rejectCapture = reject;
+        resolveResponse = resolve;
+        rejectResponse = reject;
+    });
+    const ready = new Promise((resolve, reject) => {
+        resolveReady = resolve;
+        rejectReady = reject;
     });
 
-    const armedPromise = new Promise((resolve) => {
-        resolveArmed = resolve;
-    });
+    let responseTimer = null;
+    let readyTimer = null;
 
-    // Prevent an unhandled rejection if sending the prompt fails
-    // before the caller starts awaiting the capture promise.
-    promise.catch(() => {});
-
-    const capture = {
-        captureId,
-        promise,
-
-        resolve: resolveCapture,
-        reject: rejectCapture,
-        resolveArmed,
-
-        started: false,
-        responseTimeout,
-
-        timeoutTimer: null,
-    };
-
-    activeResponseCapture = capture;
-
-    // Ask the MAIN-world observer to arm this capture.
-    postToStreamObserver("ARM", {
-        captureId,
-    });
-
-    // Do not continue until the MAIN-world observer confirms
-    // that it has stored this capture ID.
-    let armTimer;
-
-    try {
-        await Promise.race([
-            armedPromise,
-
-            new Promise((_, reject) => {
-                armTimer = setTimeout(() => {
-                    reject(
-                        new Error(
-                            "PromptFlow's MAIN-world observer did not acknowledge the capture. Reload the ChatGPT tab and try again."
-                        )
-                    );
-                }, 5000);
-            }),
-        ]);
-    } catch (error) {
-        finishResponseCapture(error);
-        throw error;
-    } finally {
-        clearTimeout(armTimer);
+    function cleanup() {
+        window.removeEventListener("message", handleBridgeMessage);
+        if (responseTimer) clearTimeout(responseTimer);
+        if (readyTimer) clearTimeout(readyTimer);
     }
 
-    capture.resolveArmed = null;
+    function finish(error, response) {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        if (error) rejectResponse(error);
+        else resolveResponse(response);
+    }
 
-    // Start the response-start timeout only after ARM is confirmed.
-    capture.timeoutTimer = setTimeout(() => {
-        finishResponseCapture(
-            new Error(
-                "ChatGPT did not start a response within the allowed time."
-            )
-        );
-    }, RESPONSE_START_TIMEOUT_MS);
+    function handleBridgeMessage(event) {
+        if (event.source !== window || event.origin !== location.origin) return;
+        const message = event.data;
 
-    return {
-        promise,
+        if (
+            message?.source !== "PROMPTFLOW_MAIN_WORLD" ||
+            message.captureId !== captureId
+        ) return;
 
-        cancel(reason = "PromptFlow cancelled response capture.") {
-            if (activeResponseCapture !== capture) {
+        if (message.type === "ARMED") {
+            if (readyTimer) clearTimeout(readyTimer);
+            resolveReady(true);
+            return;
+        }
+
+        if (message.type === "COMPLETE") {
+            if (!message.response || typeof message.response.text !== "string") {
+                finish(new Error("ChatGPT's response stream returned an invalid capture."));
                 return;
             }
+            finish(null, message.response);
+            return;
+        }
 
-            postToStreamObserver("CANCEL", {
+        if (message.type === "ERROR") {
+            finish(new Error(message.error || "ChatGPT response stream capture failed."));
+        }
+    }
+
+    window.addEventListener("message", handleBridgeMessage);
+    readyTimer = setTimeout(() => {
+        const error = new Error(
+            "PromptFlow could not arm ChatGPT's response-stream observer. Reload the ChatGPT tab and try again."
+        );
+        rejectReady(error);
+        finish(error);
+    }, 5000);
+
+    window.postMessage({
+        source: "PROMPTFLOW_CONTENT",
+        type: "ARM",
+        captureId,
+    }, location.origin);
+
+    responseTimer = setTimeout(() => {
+        finish(new Error("Timed out while capturing ChatGPT's response stream."));
+    }, responseTimeout);
+
+    return {
+        captureId,
+        ready,
+        promise,
+        cancel(reason = "Response capture cancelled.") {
+            window.postMessage({
+                source: "PROMPTFLOW_CONTENT",
+                type: "CANCEL",
                 captureId,
-            });
-
-            finishResponseCapture(
-                new Error(reason)
-            );
+            }, location.origin);
+            finish(new Error(reason));
         },
     };
 }
 
+async function waitForAssistantResponseRecovery({
+    previousSnapshot,
+    expectedOutputIds,
+    timeout = RESPONSE_TIMEOUT_MS,
+}) {
+    const startedAt = Date.now();
+    let responseStarted = false;
+    let lastResponseText = "";
+    let lastChangeAt = 0;
 
+    while (Date.now() - startedAt < timeout) {
+        const now = Date.now();
+        const generating = isChatGPTGenerating();
+        let snapshot = null;
 
+        try {
+            snapshot = getAssistantSnapshot();
+        } catch (error) {
+            console.warn("[PromptFlow] Waiting for rendered response to become readable.", error);
+        }
 
+        if (snapshot?.text) {
+            const isNewResponse =
+                snapshot.element !== previousSnapshot?.element ||
+                snapshot.count > (previousSnapshot?.count || 0) ||
+                (
+                    snapshot.element === previousSnapshot?.element &&
+                    snapshot.text !== previousSnapshot?.text
+                );
 
-/*
- * PROMPT HANDLER
- */
+            if (isNewResponse) {
+                if (!responseStarted || snapshot.text !== lastResponseText) {
+                    responseStarted = true;
+                    lastResponseText = snapshot.text;
+                    lastChangeAt = now;
+                }
 
+                if (generating) {
+                    lastChangeAt = now;
+                } else if (now - lastChangeAt >= RESPONSE_RECOVERY_STABILITY_MS) {
+                    return {
+                        text: snapshot.text,
+                        completedAt: now,
+                        duration: now - startedAt,
+                        source: "chatgpt_dom_recovery",
+                        complete: hasCompleteWorkflowResponse(snapshot.text, expectedOutputIds),
+                    };
+                }
+            }
+        }
 
-async function handlePromptMessage(message) {
-    const shouldSend =
-        message.type === "PROMPTFLOW_INSERT_AND_SEND" ||
-        message.type === "PROMPTFLOW_INSERT_AND_WAIT";
+        if (
+            !responseStarted &&
+            !generating &&
+            now - startedAt >= RESPONSE_RECOVERY_START_TIMEOUT_MS
+        ) return null;
 
-    const shouldWait =
-        message.type === "PROMPTFLOW_INSERT_AND_WAIT";
-
-    const prompt = message.prompt;
-
-    if (
-        typeof prompt !== "string" ||
-        !prompt.trim()
-    ) {
-        return {
-            success: false,
-            error: "The prompt is empty.",
-        };
+        await delay(250);
     }
 
-    const editor = findChatGPTComposer();
+    return null;
+}
 
+async function insertAndSendPrompt(prompt, shouldCapture = false) {
+    const editor = findChatGPTComposer();
     if (!editor) {
-        return {
-            success: false,
-            error:
-                "Could not find ChatGPT's message composer. Make sure ChatGPT is open and the page has finished loading.",
-        };
+        throw new Error("Could not find ChatGPT's message composer. Open a ChatGPT conversation and wait for it to finish loading.");
+    }
+
+    insertIntoComposer(editor, prompt);
+    await delay(300);
+
+    const composerText = editor instanceof HTMLTextAreaElement
+        ? editor.value
+        : editor.innerText || editor.textContent || "";
+    const normalize = (value) => value.replace(/\s+/g, " ").trim();
+    const expected = normalize(prompt);
+    const actual = normalize(composerText);
+
+    if (!actual.includes(expected.slice(0, Math.min(80, expected.length)))) {
+        throw new Error("Prompt insertion could not be verified in ChatGPT's composer.");
+    }
+    if (!editor.isConnected) {
+        throw new Error("ChatGPT's composer changed before the prompt could be sent.");
+    }
+
+    const sendButton = await waitForSendButton(editor);
+    if (!sendButton) {
+        throw new Error("The prompt is in ChatGPT's composer, but its Send button could not be found.");
     }
 
     let responseCapture = null;
+    if (shouldCapture) {
+        responseCapture = createResponseCapture({
+            responseTimeout: RESPONSE_TIMEOUT_MS,
+        });
+        try {
+            await responseCapture.ready;
+        } catch (error) {
+            responseCapture.cancel(error.message);
+            throw error;
+        }
+    }
+
+    sendButton.click();
+    return { responseCapture, sent: true };
+}
+
+async function handlePromptMessage(message) {
+    const shouldInsertOnly = message.type === "PROMPTFLOW_INSERT_PROMPT";
+    const shouldSend = [
+        "PROMPTFLOW_INSERT_AND_SEND",
+        "PROMPTFLOW_INSERT_AND_WAIT",
+    ].includes(message.type);
+    const shouldWait = message.type === "PROMPTFLOW_INSERT_AND_WAIT";
+    const prompt = message.prompt;
+
+    if (typeof prompt !== "string" || !prompt.trim()) {
+        return { success: false, error: "The prompt is empty." };
+    }
 
     try {
-        if (
-            shouldWait &&
-            isChatGPTGenerating()
-        ) {
-            return {
-                success: false,
-                error:
-                    "ChatGPT is already generating a response. Wait for it to finish before starting another workflow task.",
-            };
+        if (shouldSend && isChatGPTGenerating()) {
+            throw new Error("ChatGPT is already generating a response. Wait for it to finish before starting another workflow task.");
         }
 
-        insertIntoComposer(editor, prompt);
-
-        await new Promise((resolve) =>
-            setTimeout(resolve, 300)
-        );
-
-        const composerText =
-            editor instanceof HTMLTextAreaElement
-                ? editor.value
-                : editor.innerText || editor.textContent || "";
-
-        const normalizeText = (value) =>
-            value.replace(/\s+/g, " ").trim();
-
-        const expectedText = normalizeText(prompt);
-        const actualText = normalizeText(composerText);
-
-        if (
-            !actualText.includes(
-                expectedText.slice(
-                    0,
-                    Math.min(80, expectedText.length)
-                )
-            )
-        ) {
-            return {
-                success: false,
-                error:
-                    "Prompt insertion could not be verified in ChatGPT's active composer.",
-            };
+        if (shouldInsertOnly) {
+            const editor = findChatGPTComposer();
+            if (!editor) throw new Error("Could not find ChatGPT's message composer.");
+            insertIntoComposer(editor, prompt);
+            return { success: true, message: "Prompt inserted into ChatGPT." };
         }
-
-        if (!shouldSend) {
-            return {
-                success: true,
-                message: "Prompt inserted into ChatGPT.",
-            };
-        }
-
-        if (!editor.isConnected) {
-            return {
-                success: false,
-                error:
-                    "The ChatGPT composer changed before the prompt could be sent.",
-            };
-        }
-
-        const sendButton = await waitForSendButton(editor);
-
-        if (!sendButton) {
-            return {
-                success: false,
-                error:
-                    "The prompt was inserted, but ChatGPT's Send button could not be found.",
-            };
-        }
-
-        // Arm network capture BEFORE clicking Send.
-        if (shouldWait) {
-            responseCapture = await createResponseCapture({
-                responseTimeout:
-                    message.timeout || RESPONSE_TIMEOUT_MS,
-            });
-        }
-
-        sendButton.click();
 
         if (!shouldWait) {
-            return {
-                success: true,
-                message:
-                    "Prompt inserted and sent to ChatGPT.",
-            };
+            await insertAndSendPrompt(prompt, false);
+            return { success: true, message: "Prompt inserted and sent to ChatGPT." };
         }
 
-        const response = await responseCapture.promise;
-        
-        console.info(
-            "[PromptFlow] Complete response captured.",
-            {
-                length: response.text.length,
-                duration: response.duration,
-                source: response.source,
+        const expectedOutputIds = getExpectedOutputIds(prompt);
+        let lastError = null;
+
+        for (let attempt = 1; attempt <= MAX_RESPONSE_ATTEMPTS; attempt += 1) {
+            if (isChatGPTGenerating()) {
+                throw new Error("ChatGPT is already generating a response. PromptFlow will not submit a duplicate prompt.");
             }
+
+            let previousSnapshot;
+            try {
+                previousSnapshot = getAssistantSnapshot();
+            } catch {
+                previousSnapshot = { element: null, count: 0, text: "" };
+            }
+
+            let responseCapture = null;
+            let promptWasSent = false;
+
+            try {
+                const sent = await insertAndSendPrompt(prompt, true);
+                responseCapture = sent.responseCapture;
+                promptWasSent = sent.sent;
+
+                const streamedResponse = await responseCapture.promise;
+                if (hasCompleteWorkflowResponse(streamedResponse.text, expectedOutputIds)) {
+                    console.info("[PromptFlow] Captured complete source directly from ChatGPT's response stream.", {
+                        attempt,
+                        length: streamedResponse.text.length,
+                        duration: streamedResponse.duration,
+                    });
+                    return {
+                        success: true,
+                        message: "ChatGPT completed its response.",
+                        response: streamedResponse,
+                    };
+                }
+
+                lastError = new Error("ChatGPT's completed response stream was missing one or more required output blocks.");
+            } catch (error) {
+                lastError = error;
+            } finally {
+                if (responseCapture) {
+                    responseCapture.cancel("PromptFlow finished response capture.");
+                }
+            }
+
+            if (!promptWasSent) {
+                throw lastError || new Error("PromptFlow could not send the prompt.");
+            }
+
+            console.warn("[PromptFlow] Stream capture was incomplete. Checking the rendered response before retrying.", {
+                attempt,
+                error: lastError?.message || "Unknown response capture error.",
+            });
+
+            const recoveredResponse = await waitForAssistantResponseRecovery({
+                previousSnapshot,
+                expectedOutputIds,
+                timeout: RESPONSE_TIMEOUT_MS,
+            });
+
+            if (recoveredResponse?.complete) {
+                console.info("[PromptFlow] Recovered a complete response from ChatGPT's rendered conversation.", {
+                    attempt,
+                    length: recoveredResponse.text.length,
+                });
+                return {
+                    success: true,
+                    message: "ChatGPT response recovered from the conversation.",
+                    response: recoveredResponse,
+                };
+            }
+
+            if (isChatGPTGenerating()) {
+                throw new Error("ChatGPT is still generating. PromptFlow stopped rather than resubmitting the instruction.");
+            }
+
+            if (recoveredResponse) {
+                lastError = new Error("ChatGPT finished responding, but the rendered answer is missing required output markers.");
+            }
+
+            if (attempt < MAX_RESPONSE_ATTEMPTS) {
+                console.warn("[PromptFlow] The completed response was incomplete. Retrying the original prompt.", {
+                    nextAttempt: attempt + 1,
+                    maxAttempts: MAX_RESPONSE_ATTEMPTS,
+                });
+                await delay(1000 * attempt);
+            }
+        }
+
+        throw new Error(
+            "PromptFlow could not capture a complete ChatGPT response after " +
+            MAX_RESPONSE_ATTEMPTS + " attempts. " +
+            (lastError?.message || "")
         );
-
-        return {
-            success: true,
-            message:
-                "ChatGPT completed its response.",
-            response,
-        };
-
     } catch (error) {
-        responseCapture?.cancel(
-            error.message ||
-            "Prompt processing failed."
-        );
-
-        console.error(
-            "[PromptFlow] Prompt processing error:",
-            error
-        );
-
+        console.error("[PromptFlow] Prompt processing error:", error);
         return {
             success: false,
-            error:
-                error.message ||
-                "An error occurred while processing the prompt.",
+            error: error?.message || "An error occurred while processing the prompt.",
         };
     }
 }
-
 
 /*
  * EXTENSION MESSAGE LISTENER
@@ -1643,6 +1362,10 @@ async function handlePromptMessage(message) {
 
 
 browser.runtime.onMessage.addListener((message) => {
+    if (message?.type === "PROMPTFLOW_CONTENT_SCRIPT_PING") {
+        return Promise.resolve({ success: true });
+    }
+
     const supportedTypes = [
         "PROMPTFLOW_INSERT_PROMPT",
         "PROMPTFLOW_INSERT_AND_SEND",

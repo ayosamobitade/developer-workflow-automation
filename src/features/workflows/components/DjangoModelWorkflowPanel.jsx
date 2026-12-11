@@ -19,12 +19,6 @@ import {
     createWorkflowInstance,
     getWorkflowProgress,
     retryWorkflowTask,
-    startWorkflowTask,
-    storeWorkflowOutput,
-    validateWorkflowOutput,
-    assignWorkflowOutputDestination,
-    markWorkflowOutputWritten,
-    completeWorkflowTask,
 } from "../services/workflowService.js";
 
 import {
@@ -36,6 +30,10 @@ import {
 } from "../services/workflowPathUtils.js";
 
 import {
+    planAutomaticWorkflow,
+} from "../services/automaticWorkflowPlanner.js";
+
+import {
     getWorkflowState,
     saveWorkflowState,
 } from "../storage/workflowStorage.js";
@@ -43,9 +41,8 @@ import {
 import {
     discoverDjangoModelFiles,
     createWorkflowBatch,
-    startWorkflowBatch,
-    pauseWorkflowBatch,
-    stopWorkflowBatch,
+    updateWorkflowBatchSelection,
+    clearWorkflowBatchSelection,
     retryBatchModel,
     skipBatchModel,
     getBatchProgress,
@@ -69,13 +66,7 @@ const SOURCE_PREPARATION_MODES = [
     },
 ];
 
-const MODEL_SOURCE_MODES = [
-    { value: "create", label: "Create a new model" },
-    {
-        value: "existing",
-        label: "Continue from an existing model",
-    },
-];
+
 
 
 function getDestinationEntries(destinations, taskId) {
@@ -211,7 +202,6 @@ export default function DjangoModelWorkflowPanel({
     readNativeProjectFile,
     writeNativeProjectFile,
     getNativeProjectFiles,
-    ensureWriteAuthorization,
     getWorkflowAuthorization,
     sendPromptToChatGPT,
 }) {
@@ -221,7 +211,6 @@ export default function DjangoModelWorkflowPanel({
     const [modelPath, setModelPath] = useState("");
 
     const [sourceMode, setSourceMode] = useState("full");
-    const [modelSourceMode, setModelSourceMode] = useState("create");
 
     // These are deliberately separate:
     // executionMode: single | batch
@@ -229,8 +218,6 @@ export default function DjangoModelWorkflowPanel({
     const [executionMode, setExecutionMode] = useState("single");
     const [batchMode, setBatchMode] = useState(BATCH_MODE.MANUAL);
 
-    const [batchModelSourceMode, setBatchModelSourceMode] =
-        useState("existing");
 
     const [discoveredModels, setDiscoveredModels] = useState([]);
     const [selectedModels, setSelectedModels] = useState([]);
@@ -305,6 +292,84 @@ export default function DjangoModelWorkflowPanel({
             }
 
             switch (message.event) {
+                case "batch_started":
+                    setIsRunning(true);
+                    setIsStopping(false);
+                    setError("");
+                    break;
+
+                case "batch_state_changed":
+                    if (message.batch) {
+                        setBatch(message.batch);
+                    }
+                    break;
+
+                case "batch_workflow_state_changed":
+                    if (message.workflow) {
+                        setWorkflow(message.workflow);
+                    }
+                    break;
+
+                case "batch_workflow_event":
+                    if (message.workflowEvent) {
+                        setEvents((previous) => [
+                            ...previous,
+                            message.workflowEvent,
+                        ].slice(-40));
+                    }
+                    break;
+
+                case "batch_model_changed":
+                    if (message.modelEvent) {
+                        const modelEvent = message.modelEvent;
+                        setEvents((previous) => [
+                            ...previous,
+                            {
+                                type: modelEvent.type,
+                                message: modelEvent.model?.path || "",
+                                timestamp: new Date().toISOString(),
+                            },
+                        ].slice(-40));
+
+                        if (modelEvent.model?.workflow) {
+                            setWorkflow(modelEvent.model.workflow);
+                        }
+                    }
+                    break;
+
+                case "batch_finished": {
+                    const result = message.result;
+
+                    if (result?.batch) setBatch(result.batch);
+                    setIsRunning(false);
+                    setIsStopping(false);
+                    executionContextRef.current = null;
+
+                    if (result?.batch?.status === BATCH_STATUS.COMPLETED) {
+                        setNotice("All selected model workflows have been processed.");
+                        setError("");
+                    } else if (result?.batch?.status === BATCH_STATUS.PAUSED) {
+                        setNotice(
+                            result.batch.awaitingNext
+                                ? "The model workflow is complete. Start the next model when ready."
+                                : "Batch paused. You can resume it at any time."
+                        );
+                    } else if (result?.batch?.status === BATCH_STATUS.STOPPED) {
+                        setNotice("Batch stopped. Completed models and saved progress have been preserved.");
+                    } else if (result?.batch?.status === BATCH_STATUS.FAILED || !result?.success) {
+                        setError(result?.error || "A model workflow failed. Retry or skip that model to continue.");
+                    }
+                    break;
+                }
+
+                case "batch_failed":
+                case "batch_start_failed":
+                    setIsRunning(false);
+                    setIsStopping(false);
+                    executionContextRef.current = null;
+                    setError(message.error || "Background batch execution failed.");
+                    break;
+
                 case "workflow_started":
                     setIsRunning(true);
                     setIsStopping(false);
@@ -370,6 +435,31 @@ export default function DjangoModelWorkflowPanel({
             handleBackgroundMessage
         );
 
+        browser.runtime.sendMessage({
+            type: "PROMPTFLOW_BACKGROUND_PENDING_CONFIRMATIONS",
+            workflowTabId: activeTabIdRef.current,
+        }).then((response) => {
+            const request = response?.requests?.[0];
+
+            if (
+                !request ||
+                request.workflowTabId !== activeTabIdRef.current
+            ) {
+                return;
+            }
+
+            setDestinationDialog({
+                requestId: request.requestId,
+                taskId: request.taskId,
+                entries: getDestinationEntries(
+                    request.destinations,
+                    request.taskId
+                ),
+            });
+        }).catch(() => {
+            // Confirmation recovery is best-effort; the active run remains in the background.
+        });
+
         return () => {
             browser.runtime.onMessage.removeListener(
                 handleBackgroundMessage
@@ -415,6 +505,47 @@ export default function DjangoModelWorkflowPanel({
                     null;
 
                 setBatch(savedBatch);
+                if (savedBatch?.models?.length) {
+                    setSelectedModels(savedBatch.models.map((model) => model.path));
+                }
+
+                try {
+                    const executionStatus = await browser.runtime.sendMessage({
+                        type: "PROMPTFLOW_BACKGROUND_WORKFLOW_STATUS",
+                        workflowTabId: activeTabId,
+                    });
+
+                    if (cancelled) return;
+
+                    const activeRun = executionStatus?.run || null;
+                    const activeBatchRun =
+                        activeRun?.runType === "batch" &&
+                        Boolean(savedBatch?.id) &&
+                        activeRun.batchId === savedBatch.id;
+                    const activeSingleRun =
+                        activeRun?.runType === "workflow";
+
+                    const hasActiveRun = activeBatchRun || activeSingleRun;
+                    setIsRunning(hasActiveRun);
+
+                    if (hasActiveRun) {
+                        executionContextRef.current = {
+                            runType: activeRun.runType,
+                            batchId: activeBatchRun ? activeRun.batchId : null,
+                            tabId: activeTabId,
+                            projectId: activeBatchRun
+                                ? savedBatch.project?.id
+                                : activeRun.projectId,
+                            workingDirectory: activeBatchRun
+                                ? savedBatch.workingDirectory || ""
+                                : activeRun.workingDirectory || "",
+                        };
+                    } else {
+                        executionContextRef.current = null;
+                    }
+                } catch {
+                    // Saved workflow data remains available if status lookup fails.
+                }
 
                 const currentBatchModel =
                     savedBatch?.models?.[
@@ -454,16 +585,6 @@ export default function DjangoModelWorkflowPanel({
                         setBatchMode(BATCH_MODE.MANUAL);
                     }
 
-                    const currentModel =
-                        savedBatch.models?.[
-                            savedBatch.currentIndex
-                        ];
-
-                    if (currentModel?.modelSource) {
-                        setBatchModelSourceMode(
-                            currentModel.modelSource
-                        );
-                    }
                 }
 
             } catch (err) {
@@ -510,6 +631,52 @@ export default function DjangoModelWorkflowPanel({
         );
     }, [nativeProjectFiles]);
 
+
+    // Keep the saved, not-yet-started execution list synchronized with
+    // the checkboxes. Deselecting a model removes it from the actual batch.
+    useEffect(() => {
+        if (!batch || batch.status !== BATCH_STATUS.READY || isRunning) {
+            return;
+        }
+
+        const currentPaths = batch.models.map((model) => model.path);
+        const sameSelection =
+            currentPaths.length === selectedModels.length &&
+            currentPaths.every((path, index) => path === selectedModels[index]);
+
+        if (sameSelection) return;
+
+        let cancelled = false;
+
+        async function synchronizeSelection() {
+            try {
+                if (!selectedModels.length) {
+                    await clearWorkflowBatchSelection(activeTabId, batch.id);
+                    if (!cancelled) setBatch(null);
+                    return;
+                }
+
+                const updated = await updateWorkflowBatchSelection({
+                    tabId: activeTabId,
+                    batchId: batch.id,
+                    models: selectedModels,
+                    sourceMode,
+                });
+
+                if (!cancelled) setBatch(updated);
+            } catch (err) {
+                if (!cancelled) {
+                    setError(err.message || "Unable to update the model execution list.");
+                }
+            }
+        }
+
+        synchronizeSelection();
+
+        return () => {
+            cancelled = true;
+        };
+    }, [selectedModels, batch?.id, batch?.status, isRunning, activeTabId, sourceMode]);
 
     function handleSelectAllModels() {
         setSelectedModels([...discoveredModels]);
@@ -627,8 +794,15 @@ export default function DjangoModelWorkflowPanel({
 
         if (!execution) return;
 
+        // A run belongs to its originating tab. Switching the panel to another
+        // tab must not stop that background run.
+        if (execution.tabId !== activeTabId) return;
+
+        // Workspace restoration temporarily clears the project context.
+        // Wait until this tab's workspace has loaded before comparing it.
+        if (!nativeProjectId) return;
+
         const contextChanged =
-            execution.tabId !== activeTabId ||
             execution.projectId !== nativeProjectId ||
             execution.workingDirectory !==
                 (nativeWorkingDirectory || "");
@@ -637,6 +811,21 @@ export default function DjangoModelWorkflowPanel({
 
         stopRequestedRef.current = true;
         setIsStopping(true);
+
+        const stopMessage = execution.runType === "batch"
+            ? {
+                type: "PROMPTFLOW_BACKGROUND_BATCH_STOP",
+                workflowTabId: execution.tabId,
+                batchId: execution.batchId,
+            }
+            : {
+                type: "PROMPTFLOW_BACKGROUND_WORKFLOW_STOP",
+                workflowTabId: execution.tabId,
+            };
+
+        browser.runtime.sendMessage(stopMessage).catch(() => {
+            // The background run may already have completed.
+        });
 
         if (destinationResolverRef.current) {
             destinationResolverRef.current(null);
@@ -1023,6 +1212,7 @@ async function executeWorkflow(initialWorkflow) {
         stopRequestedRef.current = false;
 
         executionContextRef.current = {
+            runType: "workflow",
             tabId: runTabId,
             projectId: runProjectId,
             workingDirectory: runWorkingDirectory,
@@ -1050,95 +1240,11 @@ async function executeWorkflow(initialWorkflow) {
     }
 }
 
-    // ---------------------------------------------------------
-    // SEED AN EXISTING MODEL FOR SINGLE-MODE EXECUTION
-    // ---------------------------------------------------------
-
-    async function seedExistingModelWorkflow(
-        initialWorkflow,
-        path
-    ) {
-        const response = await readNativeProjectFile(
-            nativeProjectId,
-            path,
-            nativeWorkingDirectory || ""
+    function emitImplementationPlanNotice(plan) {
+        const { missing, empty, existing } = plan.summary;
+        setNotice(
+            `Project inspected: ${existing} existing implementation(s), ${empty} empty file(s), and ${missing} missing file(s). PromptFlow will continue from the detected project state.`
         );
-
-        const content =
-            typeof response === "string"
-                ? response
-                : response?.content;
-
-        if (
-            typeof content !== "string" ||
-            !content.trim()
-        ) {
-            throw new Error(
-                `The existing model "${path}" is empty or could not be read.`
-            );
-        }
-
-        const taskDefinition =
-            DJANGO_MODEL_WORKFLOW.tasks.find(
-                (task) => task.id === "create_model"
-            );
-
-        const outputDefinition =
-            taskDefinition?.outputs?.[0];
-
-        if (!outputDefinition) {
-            throw new Error(
-                'The "create_model" task has no model output definition.'
-            );
-        }
-
-        let nextWorkflow = startWorkflowTask(
-            initialWorkflow,
-            "create_model",
-            DJANGO_MODEL_WORKFLOW
-        );
-
-        nextWorkflow = storeWorkflowOutput(
-            nextWorkflow,
-            {
-                taskId: "create_model",
-                outputId: outputDefinition.id,
-                content,
-            }
-        );
-
-        nextWorkflow = validateWorkflowOutput(
-            nextWorkflow,
-            {
-                taskId: "create_model",
-                outputId: outputDefinition.id,
-            }
-        );
-
-        nextWorkflow = assignWorkflowOutputDestination(
-            nextWorkflow,
-            {
-                taskId: "create_model",
-                outputId: outputDefinition.id,
-                path,
-                confirmed: true,
-            }
-        );
-
-        nextWorkflow = markWorkflowOutputWritten(
-            nextWorkflow,
-            {
-                taskId: "create_model",
-                outputId: outputDefinition.id,
-            }
-        );
-
-        nextWorkflow = completeWorkflowTask(
-            nextWorkflow,
-            "create_model"
-        );
-
-        return nextWorkflow;
     }
 
 
@@ -1197,12 +1303,31 @@ async function executeWorkflow(initialWorkflow) {
             newWorkflow.input.workingDirectory =
                 nativeWorkingDirectory || "";
 
-            if (modelSourceMode === "existing") {
-                newWorkflow = await seedExistingModelWorkflow(
-                    newWorkflow,
-                    modelPath.trim()
-                );
-            }
+            const implementationPlan = await planAutomaticWorkflow({
+                modelPath: modelPath.trim(),
+                listFiles: () => getNativeProjectFiles(
+                    nativeProjectId,
+                    nativeWorkingDirectory || ""
+                ),
+                readFile: (path) => readNativeProjectFile(
+                    nativeProjectId,
+                    path,
+                    nativeWorkingDirectory || ""
+                ),
+            });
+
+            newWorkflow.input.existingFiles =
+                implementationPlan.existingFiles;
+            newWorkflow.input.implementationPlan =
+                implementationPlan;
+            newWorkflow.input.automaticContinuation = true;
+
+            // Existing model contents are passed to create_model for assessment
+            // and continuation; a non-empty file is not assumed complete.
+
+            emitImplementationPlanNotice(
+                implementationPlan
+            );
 
             await saveWorkflowState(
                 activeTabId,
@@ -1211,12 +1336,6 @@ async function executeWorkflow(initialWorkflow) {
 
             setWorkflow(newWorkflow);
             setEvents([]);
-
-            setNotice(
-                modelSourceMode === "existing"
-                    ? "Existing model loaded. Continuing with the remaining workflow tasks."
-                    : "New Django model workflow created."
-            );
 
             await executeWorkflow(newWorkflow);
 
@@ -1371,7 +1490,12 @@ async function executeWorkflow(initialWorkflow) {
             return;
         }
 
-        if (batch && [
+        const canUpdateCurrentBatch =
+            batch?.status === BATCH_STATUS.READY &&
+            batch.project?.id === nativeProjectId &&
+            (batch.workingDirectory || "") === (nativeWorkingDirectory || "");
+
+        if (batch && !canUpdateCurrentBatch && [
             BATCH_STATUS.READY,
             BATCH_STATUS.RUNNING,
             BATCH_STATUS.PAUSED,
@@ -1388,23 +1512,22 @@ async function executeWorkflow(initialWorkflow) {
         setNotice("");
 
         try {
-            const newBatch = await createWorkflowBatch({
-                tabId: activeTabId,
-                projectId: nativeProjectId,
-                projectName: nativeProjectName,
-                workingDirectory: nativeWorkingDirectory || "",
-                projectTree: treeText,
-
-                // Manual/automatic is independent of single/batch UI.
-                mode: batchMode,
-
-                // Keep model source separate from source preparation.
-                models: selectedModels.map((path) => ({
-                    path,
-                    modelSource: batchModelSourceMode,
+            const newBatch = canUpdateCurrentBatch
+                ? await updateWorkflowBatchSelection({
+                    tabId: activeTabId,
+                    batchId: batch.id,
+                    models: selectedModels,
                     sourceMode,
-                })),
-            });
+                })
+                : await createWorkflowBatch({
+                    tabId: activeTabId,
+                    projectId: nativeProjectId,
+                    projectName: nativeProjectName,
+                    workingDirectory: nativeWorkingDirectory || "",
+                    projectTree: treeText,
+                    mode: batchMode,
+                    models: selectedModels,
+                });
 
             setBatch(newBatch);
             setWorkflow(null);
@@ -1413,7 +1536,7 @@ async function executeWorkflow(initialWorkflow) {
             setExecutionMode("batch");
 
             setNotice(
-                `${newBatch.models.length} model(s) added to the batch.`
+                `${newBatch.models.length} model(s) in the execution list.`
             );
 
         } catch (err) {
@@ -1433,7 +1556,8 @@ async function executeWorkflow(initialWorkflow) {
         if (
             !batch ||
             isRunning ||
-            !nativeProjectId
+            !nativeProjectId ||
+            !Number.isInteger(activeTabId)
         ) {
             return;
         }
@@ -1450,175 +1574,56 @@ async function executeWorkflow(initialWorkflow) {
         }
 
         try {
-            await ensureWriteAuthorization();
+            const { readToken, writeToken } =
+                await getWorkflowAuthorization();
 
-        } catch (err) {
-            setError(
-                err.message ||
-                "Local write authorization is required before running the batch."
-            );
-            return;
-        }
+            if (!readToken || !writeToken) {
+                throw new Error(
+                    "Project authorization is incomplete. Reauthorize project access and try again."
+                );
+            }
 
-        const runTabId = activeTabId;
-        const runProjectId = nativeProjectId;
-        const runWorkingDirectory =
-            nativeWorkingDirectory || "";
-
-        stopRequestedRef.current = false;
-
-        executionContextRef.current = {
-            tabId: runTabId,
-            projectId: runProjectId,
-            workingDirectory: runWorkingDirectory,
-        };
-
-        setIsRunning(true);
-        setIsStopping(false);
-        setError("");
-        setNotice("");
-        setEvents([]);
-
-        try {
-            const result = await startWorkflowBatch({
-                tabId: runTabId,
+            const response = await browser.runtime.sendMessage({
+                type: "PROMPTFLOW_BACKGROUND_BATCH_START",
                 batchId: batch.id,
-
-                readFile: async (path) => (
-                    readNativeProjectFile(
-                        runProjectId,
-                        path,
-                        runWorkingDirectory
-                    )
-                ),
-
-                runModel: async ({
-                    workflow: modelWorkflow,
-                    sourceMode: preparationMode,
-                    onWorkflowChange,
-                }) => {
-                    if (
-                        activeTabIdRef.current !== runTabId ||
-                        nativeProjectIdRef.current !== runProjectId ||
-                        nativeWorkingDirectoryRef.current !==
-                            runWorkingDirectory
-                    ) {
-                        throw new Error(
-                            "The active project context changed during batch execution."
-                        );
-                    }
-
-                    setWorkflow(modelWorkflow);
-
-                    return runWorkflowController({
-                        initialWorkflow: modelWorkflow,
-                        runTabId,
-                        runProjectId,
-                        runWorkingDirectory,
-                        preparationMode,
-                        onWorkflowChange,
-                        preserveExecutionContext: true,
-                    });
-                },
-
-                onBatchChange: (updatedBatch) => {
-                    if (
-                        mountedRef.current &&
-                        activeTabIdRef.current === runTabId
-                    ) {
-                        setBatch(updatedBatch);
-                    }
-                },
-
-                onModelChange: (event) => {
-                    if (
-                        mountedRef.current &&
-                        activeTabIdRef.current === runTabId
-                    ) {
-                        setEvents((previous) => [
-                            ...previous,
-                            {
-                                type: event.type,
-                                message: event.model?.path || "",
-                                timestamp: new Date().toISOString(),
-                            },
-                        ].slice(-40));
-
-                        if (event.model?.workflow) {
-                            setWorkflow(event.model.workflow);
-                        }
-                    }
-                },
+                workflowTabId: activeTabId,
+                chatTabId: activeTabId,
+                projectId: nativeProjectId,
+                workingDirectory: nativeWorkingDirectory || "",
+                readToken,
+                writeToken,
             });
 
-            if (
-                !mountedRef.current ||
-                activeTabIdRef.current !== runTabId ||
-                nativeProjectIdRef.current !== runProjectId
-            ) {
-                return;
-            }
-
-            if (result?.batch) {
-                setBatch(result.batch);
-            }
-
-            if (
-                result?.batch?.status === BATCH_STATUS.COMPLETED
-            ) {
-                setNotice(
-                    "All selected model workflows have been processed."
-                );
-
-            } else if (
-                result?.batch?.status === BATCH_STATUS.PAUSED
-            ) {
-                setNotice(
-                    result.batch.awaitingNext
-                        ? "The model workflow is complete. Start the next model when ready."
-                        : "Batch paused. You can resume it at any time."
-                );
-
-            } else if (
-                result?.batch?.status === BATCH_STATUS.STOPPED
-            ) {
-                setNotice(
-                    "Batch stopped. Completed models and saved progress have been preserved."
-                );
-
-            } else if (
-                result?.batch?.status === BATCH_STATUS.FAILED
-            ) {
-                setError(
-                    result.error ||
-                    "A model workflow failed. Retry or skip that model to continue."
+            if (!response?.success || !response.accepted) {
+                throw new Error(
+                    response?.error ||
+                    "The background batch could not be started."
                 );
             }
+
+            stopRequestedRef.current = false;
+            executionContextRef.current = {
+                runType: "batch",
+                batchId: batch.id,
+                tabId: activeTabId,
+                projectId: nativeProjectId,
+                workingDirectory: nativeWorkingDirectory || "",
+            };
+
+            setIsRunning(true);
+            setIsStopping(false);
+            setError("");
+            setNotice(
+                "Batch accepted by the background coordinator. It will continue when the sidebar is closed or you switch tabs."
+            );
 
         } catch (err) {
             setError(
                 err.message ||
-                "Unable to execute the model batch."
+                "Unable to start the background batch."
             );
-
-        } finally {
-            const execution = executionContextRef.current;
-
-            if (
-                execution?.tabId === runTabId &&
-                execution?.projectId === runProjectId &&
-                execution?.workingDirectory === runWorkingDirectory
-            ) {
-                executionContextRef.current = null;
-            }
-
-            if (mountedRef.current) {
-                setIsRunning(false);
-                setIsStopping(false);
-            }
         }
     }
-
 
     // ---------------------------------------------------------
     // PAUSE BATCH
@@ -1628,12 +1633,19 @@ async function executeWorkflow(initialWorkflow) {
         if (!batch) return;
 
         try {
-            const updated = await pauseWorkflowBatch(
-                activeTabId,
-                batch.id
-            );
+            const response = await browser.runtime.sendMessage({
+                type: "PROMPTFLOW_BACKGROUND_BATCH_PAUSE",
+                workflowTabId: activeTabId,
+                batchId: batch.id,
+            });
 
-            setBatch(updated);
+            if (!response?.success) {
+                throw new Error(
+                    response?.error || "Unable to pause the batch."
+                );
+            }
+
+            if (response.batch) setBatch(response.batch);
 
             setNotice(
                 "Pause requested. The current model will finish before the batch pauses."
@@ -1656,13 +1668,21 @@ async function executeWorkflow(initialWorkflow) {
         if (!batch) return;
 
         try {
-            const updated = await stopWorkflowBatch(
-                activeTabId,
-                batch.id
-            );
+            const response = await browser.runtime.sendMessage({
+                type: "PROMPTFLOW_BACKGROUND_BATCH_STOP",
+                workflowTabId: activeTabId,
+                batchId: batch.id,
+            });
 
-            setBatch(updated);
+            if (!response?.success) {
+                throw new Error(
+                    response?.error || "Unable to stop the batch."
+                );
+            }
 
+            if (response.batch) setBatch(response.batch);
+
+            setIsStopping(true);
             setNotice(
                 "Stop requested. The current model will finish before the batch stops."
             );
@@ -1675,6 +1695,9 @@ async function executeWorkflow(initialWorkflow) {
         }
     }
 
+
+    // ---------------------------------------------------------
+    // RETRY FAILED BATCH MODEL
 
     // ---------------------------------------------------------
     // RETRY FAILED BATCH MODEL
@@ -1902,37 +1925,8 @@ async function executeWorkflow(initialWorkflow) {
             {executionMode === "single" && (
 
                 <>
-                    <div className="mb-3">
-
-                        <label className="mb-1 block text-xs font-semibold">
-                            Model source
-                        </label>
-
-                        <select
-                            value={modelSourceMode}
-                            onChange={(event) =>
-                                setModelSourceMode(event.target.value)
-                            }
-                            disabled={isRunning}
-                            className="w-full rounded-lg border p-3 text-xs outline-none focus:border-indigo-500 disabled:bg-slate-50"
-                        >
-                            {MODEL_SOURCE_MODES.map((mode) => (
-                                <option
-                                    key={mode.value}
-                                    value={mode.value}
-                                >
-                                    {mode.label}
-                                </option>
-                            ))}
-                        </select>
-
-                        <p className="mt-1 text-xs text-slate-500">
-                            Existing mode reads the model file and
-                            continues with the factory, tests,
-                            selector and service tasks without
-                            regenerating the model.
-                        </p>
-
+                    <div className="mb-3 rounded-lg border border-indigo-100 bg-indigo-50 p-3 text-xs text-indigo-800">
+                        PromptFlow automatically inspects the selected model, factory, tests, selector and service files. It creates missing files and continues existing implementations with backup protection.
                     </div>
 
                     <div className="mb-4">
@@ -2313,42 +2307,14 @@ async function executeWorkflow(initialWorkflow) {
 
                         </div>
 
-                        <div>
-
-                            <label className="mb-1 block text-xs font-medium">
-                                Selected model source
-                            </label>
-
-                            <select
-                                value={batchModelSourceMode}
-                                onChange={(event) =>
-                                    setBatchModelSourceMode(
-                                        event.target.value
-                                    )
-                                }
-                                disabled={!canConfigureBatch}
-                                className="w-full rounded-lg border p-3 text-xs disabled:bg-slate-50"
-                            >
-                                <option value="existing">
-                                    Continue from existing models
-                                </option>
-
-                                <option value="create">
-                                    Create models from scratch
-                                </option>
-                            </select>
-
-                            <p className="mt-1 text-xs text-slate-500">
-                                Existing mode reads each selected model
-                                and skips its model-generation task.
-                            </p>
-
+                        <div className="rounded-lg border border-indigo-100 bg-indigo-50 p-3 text-xs text-indigo-800">
+                            Each selected model is inspected automatically. Existing implementations are continued; missing or empty files are generated.
                         </div>
 
-                        {!batch || [
-                            BATCH_STATUS.COMPLETED,
-                            BATCH_STATUS.STOPPED,
-                        ].includes(batch.status) ? (
+                        {(!batch || ![
+                            BATCH_STATUS.RUNNING,
+                            BATCH_STATUS.PAUSED,
+                        ].includes(batch.status)) && (
 
                             <button
                                 type="button"
@@ -2362,10 +2328,10 @@ async function executeWorkflow(initialWorkflow) {
                                 className="mt-4 flex w-full items-center justify-center gap-2 rounded-lg bg-indigo-600 px-3 py-3 text-sm font-semibold text-white hover:bg-indigo-700 disabled:opacity-50"
                             >
                                 <Save size={16} />
-                                Create Batch
+                                {batch ? "Update Execution List" : "Create Batch"}
                             </button>
 
-                        ) : null}
+                        )}
 
                     </div>
 
@@ -2467,9 +2433,7 @@ async function executeWorkflow(initialWorkflow) {
                                                     </span>
 
                                                     <span className="text-xs text-slate-400">
-                                                        {model.modelSource === "existing"
-                                                            ? "Existing model"
-                                                            : "New model"}
+                                                        Automatic project detection
                                                     </span>
 
                                                 </div>
