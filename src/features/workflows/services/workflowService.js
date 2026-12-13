@@ -969,6 +969,43 @@ export function failWorkflowTask(
 }
 
 
+/**
+ * Convert an execution left in the running state by a browser, extension,
+ * or computer shutdown into a retryable failed task. Completed tasks and
+ * successfully written outputs are preserved.
+ */
+export function recoverInterruptedWorkflow(workflow) {
+    if (!workflow || typeof workflow !== "object") {
+        throw new TypeError("A saved workflow is required for recovery.");
+    }
+
+    const interruptedTask = workflow.tasks?.find(
+        (task) => task.status === WORKFLOW_TASK_STATUS.RUNNING
+    );
+
+    if (!interruptedTask && workflow.status !== "running") {
+        return clone(workflow);
+    }
+
+    if (interruptedTask) {
+        return failWorkflowTask(
+            workflow,
+            interruptedTask.id,
+            new Error(
+                "Execution was interrupted before this task completed. Resume or retry to continue from its saved checkpoint."
+            )
+        );
+    }
+
+    const recovered = clone(workflow);
+    recovered.status = "failed";
+    recovered.error =
+        "Execution was interrupted before the next task could be checkpointed. Resume to continue from saved progress.";
+    recovered.updatedAt = new Date().toISOString();
+    return recovered;
+}
+
+
 export function retryWorkflowTask(workflow, taskId) {
     const next = clone(workflow);
 
