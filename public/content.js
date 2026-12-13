@@ -1068,12 +1068,18 @@ function getAssistantSnapshot(expectedOutputIds = []) {
         completeSnapshots.length ? completeSnapshots : snapshots
     ).at(-1);
 
-    return selected || {
-        element: null,
-        index: -1,
-        count: snapshots.length,
-        text: "",
-    };
+    return selected
+        ? {
+            ...selected,
+            candidates: snapshots.map(({ element, text }) => ({ element, text })),
+        }
+        : {
+            element: null,
+            index: -1,
+            count: snapshots.length,
+            text: "",
+            candidates: [],
+        };
 }
 
 function hasCompleteWorkflowOutput(responseText, expectedOutputIds) {
@@ -1283,9 +1289,21 @@ async function waitForAssistantResponseRecovery({
         // Ignore old conversation messages. Evaluate every newly-created or
         // changed candidate instead of assuming the last DOM node is the
         // authoritative response container.
+        const previousCandidates = previousSnapshot?.candidates || [
+            {
+                element: previousSnapshot?.element || null,
+                text: previousSnapshot?.text || "",
+            },
+        ];
+
         const newCandidates = candidates.filter((candidate) =>
-            candidate.element !== previousSnapshot?.element ||
-            candidate.text !== previousSnapshot?.text
+            !previousCandidates.some((previous) =>
+                previous.text === candidate.text ||
+                (
+                    previous.element === candidate.element &&
+                    previous.text === candidate.text
+                )
+            )
         );
 
         const completeCandidates = newCandidates.filter((candidate) =>
