@@ -2599,6 +2599,16 @@ async function executeWorkflow(initialWorkflow) {
 
                         <div className="grid grid-cols-2 gap-2">
 
+                            <button
+                                type="button"
+                                onClick={handleRefreshWorkflowState}
+                                disabled={isRunning || isLoading}
+                                className="col-span-2 flex items-center justify-center gap-2 rounded-lg border px-3 py-2 text-xs font-medium hover:bg-slate-50 disabled:opacity-50"
+                            >
+                                <RotateCcw size={14} />
+                                Refresh / Recover Batch
+                            </button>
+
                             {batch.status === BATCH_STATUS.RUNNING ? (
 
                                 <>
