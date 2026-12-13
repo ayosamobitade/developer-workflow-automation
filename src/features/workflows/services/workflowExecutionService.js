@@ -978,6 +978,14 @@ export function createWorkflowExecutionController({
         let dependencyContent = dependency?.content || "";
 
         if (!dependencyContent.trim()) {
+            // Keep ChatGPT's conversation state explicit: the requested file
+            // is not available yet, and the next message will explain how to
+            // create or otherwise resolve that dependency.
+            await sendPrompt(
+                "The dependency file you requested is not available yet. Please follow the next instruction I will send you."
+            );
+            assertNotStopped(shouldStop);
+
             emit("dependency_generation_started", {
                 path: dependencyPath,
                 wasEmpty: Boolean(dependency && typeof dependency.content === "string"),
