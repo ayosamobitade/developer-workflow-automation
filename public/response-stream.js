@@ -26,19 +26,21 @@
         );
     }
 
-    function isConversationRequest(input) {
+    function isConversationRequest(input, init) {
         try {
             let requestUrl = null;
+            let requestMethod = init?.method;
 
             if (typeof input === "string") {
                 requestUrl = input;
-            } else if (
-                input instanceof URL ||
-                input instanceof Request
-            ) {
-                requestUrl = input.href || input.url;
+            } else if (input instanceof URL) {
+                requestUrl = input.href;
+            } else if (input instanceof Request) {
+                requestUrl = input.url;
+                requestMethod = requestMethod || input.method;
             } else if (input && typeof input === "object") {
                 requestUrl = input.url || input.href;
+                requestMethod = requestMethod || input.method;
             }
 
             if (!requestUrl) {
@@ -46,8 +48,13 @@
             }
 
             const url = new URL(requestUrl, location.href);
+            const method = String(requestMethod || "GET").toUpperCase();
 
+            // ChatGPT also performs non-generation requests against nearby
+            // conversation routes. Only POST submissions can own an armed
+            // response capture; otherwise an unrelated GET could consume it.
             return (
+                method === "POST" &&
                 url.origin === location.origin &&
                 url.pathname === CONVERSATION_PATH
             );
@@ -469,7 +476,7 @@
     const originalFetch = window.fetch;
 
     window.fetch = async function (...args) {
-        const isConversation = isConversationRequest(args[0]);
+        const isConversation = isConversationRequest(args[0], args[1]);
 
         const captureId = isConversation
             ? armedCaptureId
