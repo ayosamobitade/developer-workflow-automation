@@ -33,8 +33,8 @@ test("unwraps a complete fenced source file without trimming source whitespace",
 });
 
 test("preserves meaningful leading and trailing whitespace when no outer fence exists", () => {
-    const source = "\nclass Example:\n    value = 1\n";
-    assert.equal(stripOuterCodeFence(source), "class Example:\n    value = 1");
+    const source = "\nclass Example:\n\n    value = 1\n\n";
+    assert.equal(stripOuterCodeFence(source), "class Example:\n\n    value = 1\n");
 });
 
 test("does not strip internal code fences", () => {
