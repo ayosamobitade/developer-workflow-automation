@@ -167,7 +167,7 @@ async function sendChatGPTMessage(chatTabId, message) {
                 "PromptFlow refreshed ChatGPT but its content script did not become ready within 30 seconds. " +
                 "Check that the PromptFlow extension is enabled and reload it." +
                 detail,
-                { cause: lastReadinessError || undefined }
+                { cause: lastReadinessError }
             );
         }
 
