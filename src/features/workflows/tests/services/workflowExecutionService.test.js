@@ -753,7 +753,7 @@ test(
         assert.equal(prepared.originalContent, source);
         assert.equal(prepared.changed, true);
         assert.match(prepared.content, /with an intentional blank line/);
-        assert.match(prepared.content, /text = "keep  internal spaces  "/);
+        assert.match(prepared.content, /text = "keep {2}internal spaces{2}"/);
         assert.match(prepared.content, /return text\n/);
         assert.doesNotMatch(prepared.content, /removable comment/);
         assert.ok(prepared.content.length < source.length);
@@ -798,7 +798,7 @@ test(
         assert.match(prepared.content, /ordering =/);
         assert.match(prepared.content, /def clean\(self\):/);
         assert.match(prepared.content, /def save\(self, \*args, \*\*kwargs\):/);
-        assert.match(prepared.content, /    pass/);
+        assert.match(prepared.content, / {4}pass/);
         assert.doesNotMatch(prepared.content, /Amount cannot be negative/);
         assert.doesNotMatch(prepared.content, /self\.full_clean\(\)/);
         assert.ok(prepared.content.length < source.length);
