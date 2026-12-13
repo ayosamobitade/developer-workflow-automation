@@ -361,7 +361,11 @@ export default function DjangoModelWorkflowPanel({
                         );
                     } else if (result?.batch?.status === BATCH_STATUS.STOPPED) {
                         setNotice("Batch stopped. Completed models and saved progress have been preserved.");
-                    } else if (result?.batch?.status === BATCH_STATUS.FAILED || !result?.success) {
+                    } else if (
+                        result?.batch?.status === BATCH_STATUS.FAILED ||
+                        result?.batch?.status === BATCH_STATUS.INTERRUPTED ||
+                        !result?.success
+                    ) {
                         setError(result?.error || "A model workflow failed. Retry or skip that model to continue.");
                     }
                     break;
@@ -1594,6 +1598,7 @@ async function executeWorkflow(initialWorkflow) {
             BATCH_STATUS.RUNNING,
             BATCH_STATUS.PAUSED,
             BATCH_STATUS.FAILED,
+            BATCH_STATUS.INTERRUPTED,
         ].includes(batch.status)) {
             const confirmed = window.confirm(
                 "A saved batch already exists for this tab. Creating a new batch will replace its saved batch state. Existing project files will not be deleted. Continue?"
