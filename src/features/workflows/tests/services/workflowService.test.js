@@ -1070,16 +1070,24 @@ test("preserves successfully written outputs when retrying", () => {
 });
 
 test("recovers an interrupted workflow without resetting completed tasks or written outputs", () => {
-    let workflow = createTestWorkflow();
+    let workflow = completeModelTask(createTestWorkflow());
+    const completedModel = workflow.tasks.find(
+        (task) => task.id === "create_model"
+    );
+    const nextTask = getNextReadyTask(workflow);
 
+    assert.ok(nextTask);
     workflow = startWorkflowTask(
         workflow,
-        "create_model",
+        nextTask.id,
         DJANGO_MODEL_WORKFLOW
     );
 
     const recovered = recoverInterruptedWorkflow(workflow);
     const interruptedTask = recovered.tasks.find(
+        (task) => task.id === nextTask.id
+    );
+    const preservedModel = recovered.tasks.find(
         (task) => task.id === "create_model"
     );
 
@@ -1087,21 +1095,28 @@ test("recovers an interrupted workflow without resetting completed tasks or writ
     assert.equal(interruptedTask.status, WORKFLOW_TASK_STATUS.FAILED);
     assert.match(interruptedTask.error, /interrupted/i);
     assert.ok(recovered.interruptedAt);
+    assert.equal(preservedModel.status, WORKFLOW_TASK_STATUS.COMPLETED);
     assert.equal(
-        recovered.tasks.filter(
-            (task) => task.status === WORKFLOW_TASK_STATUS.COMPLETED
-        ).length,
-        0
+        preservedModel.outputs[0].status,
+        WORKFLOW_OUTPUT_STATUS.WRITTEN
+    );
+    assert.equal(
+        preservedModel.outputs[0].content,
+        completedModel.outputs[0].content
     );
 
     const retried = retryWorkflowTask(
         recovered,
-        "create_model"
+        nextTask.id
     );
 
     assert.equal(retried.status, "ready");
     assert.equal(
-        retried.tasks.find((task) => task.id === "create_model").status,
+        retried.tasks.find((task) => task.id === nextTask.id).status,
         WORKFLOW_TASK_STATUS.READY
+    );
+    assert.equal(
+        retried.tasks.find((task) => task.id === "create_model").status,
+        WORKFLOW_TASK_STATUS.COMPLETED
     );
 });
