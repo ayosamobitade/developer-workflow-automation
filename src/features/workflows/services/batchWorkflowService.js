@@ -1453,8 +1453,8 @@ export async function recoverInterruptedBatch(tabId, batchId) {
                 ? BATCH_STATUS.INTERRUPTED
                 : BATCH_STATUS.READY;
 
-        current.error = current.status === BATCH_STATUS.FAILED
-            ? "Batch execution was interrupted. Retry the failed model to resume."
+        current.error = current.status === BATCH_STATUS.INTERRUPTED
+            ? "Batch execution was interrupted. Recover or skip the interrupted model to resume."
             : null;
         current.completedAt = allModelsFinished ? now() : null;
         current.updatedAt = now();
@@ -1588,7 +1588,10 @@ export async function skipBatchModel(
                     ? current.models.length
                     : nextIndex;
 
-            if (current.status === BATCH_STATUS.FAILED) {
+            if (
+                current.status === BATCH_STATUS.FAILED ||
+                current.status === BATCH_STATUS.INTERRUPTED
+            ) {
                 current.status =
                     getBatchCompletionStatus(current) ||
                     BATCH_STATUS.READY;
