@@ -29,7 +29,7 @@ test("unwraps a complete fenced source file without trimming source whitespace",
         definition,
     });
 
-    assert.equal(result.outputs[0].content, "class Example:\n    value = 1");
+    assert.equal(result.outputs[0].content, "class Example:\n    value = 1\n");
 });
 
 test("preserves meaningful leading and trailing whitespace when no outer fence exists", () => {
