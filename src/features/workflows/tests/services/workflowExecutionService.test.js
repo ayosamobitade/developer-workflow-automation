@@ -753,7 +753,7 @@ test(
         assert.equal(prepared.originalContent, source);
         assert.equal(prepared.changed, true);
         assert.match(prepared.content, /with an intentional blank line/);
-        assert.match(prepared.content, /text = "keep {2}internal spaces{2}"/);
+        assert.match(prepared.content, /text = "keep\s{2}internal spaces\s{2}"/);
         assert.match(prepared.content, /return text\n/);
         assert.doesNotMatch(prepared.content, /removable comment/);
         assert.ok(prepared.content.length < source.length);
