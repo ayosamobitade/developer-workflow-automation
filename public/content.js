@@ -894,8 +894,12 @@ function getExpectedOutputIds(prompt) {
 }
 
 function getAssistantMessages() {
+    // ChatGPT's current conversation DOM uses data-chatgpt-assistant-response
+    // instead of the older data-message-author-role attribute.
     const messages = Array.from(
-        document.querySelectorAll('[data-message-author-role="assistant"]')
+        document.querySelectorAll(
+            '[data-message-author-role="assistant"], [data-chatgpt-assistant-response][data-final-response]'
+        )
     ).filter(isVisible);
     if (messages.length) return messages;
 
@@ -927,21 +931,57 @@ function getAssistantMessageText(element) {
     for (let index = 0; index < originalSurfaces.length; index += 1) {
         const originalSurface = originalSurfaces[index];
         const clonedSurface = clonedSurfaces[index];
-        const originalContent =
-            originalSurface.matches(".cm-editor")
-                ? originalSurface.querySelector(".cm-content")
-                : originalSurface.querySelector(".cm-content");
+        const originalContent = originalSurface.querySelector(".cm-content");
 
         let sourceCode;
 
         if (originalContent) {
             const editorView = originalContent.cmView?.view;
-            if (!editorView?.state?.doc) {
-                throw new Error(
-                    "ChatGPT's code editor did not expose its complete document. PromptFlow refused to copy potentially truncated code."
+            if (editorView?.state?.doc) {
+                // Prefer CodeMirror's authoritative document when ChatGPT exposes it.
+                sourceCode = editorView.state.doc.toString();
+            } else {
+                // Newer ChatGPT CodeMirror builds no longer expose cmView on
+                // the DOM node. Read rendered lines only when the editor has
+                // no virtualized spacer and no vertically hidden content.
+                const scroller = originalSurface.querySelector(".cm-scroller");
+                const lineElements = Array.from(originalContent.children)
+                    .filter((child) => child.matches?.(".cm-line"));
+                const hasVirtualSpacer = Boolean(
+                    originalContent.querySelector(".cm-spacer") ||
+                    scroller?.querySelector(".cm-spacer")
                 );
+                const hasUnrenderedVerticalContent = Boolean(
+                    !scroller ||
+                    scroller.scrollHeight > scroller.clientHeight + 1
+                );
+
+                if (
+                    !lineElements.length ||
+                    hasVirtualSpacer ||
+                    hasUnrenderedVerticalContent
+                ) {
+                    throw new Error(
+                        "ChatGPT's code editor does not expose a complete, non-virtualized source. PromptFlow refused to copy potentially truncated code."
+                    );
+                }
+
+                sourceCode = lineElements
+                    .map((line) => line.textContent || "")
+                    .join("\\n");
+
+                const lastCodeLine = sourceCode
+                    .split(/\\r?\\n/)
+                    .map((line) => line.trim())
+                    .filter(Boolean)
+                    .at(-1) || "";
+
+                if (/(?:[([{=,.\\\\]|->|=>)\\s*$/.test(lastCodeLine)) {
+                    throw new Error(
+                        "ChatGPT's rendered code ends with an incomplete expression. PromptFlow refused to copy potentially truncated code."
+                    );
+                }
             }
-            sourceCode = editorView.state.doc.toString();
         } else if (originalSurface.matches("pre")) {
             // A semantic <pre> is a safe fallback because its text content is
             // source, unlike the surrounding code-block toolbar and labels.
