@@ -10,6 +10,7 @@ export const BATCH_STATUS = Object.freeze({
     RUNNING: "running",
     PAUSED: "paused",
     FAILED: "failed",
+    INTERRUPTED: "interrupted",
     COMPLETED: "completed",
     STOPPED: "stopped",
 });
