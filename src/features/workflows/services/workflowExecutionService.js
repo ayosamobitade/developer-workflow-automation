@@ -1108,12 +1108,27 @@ export function createWorkflowExecutionController({
 
         assertNotStopped(shouldStop);
 
-        workflow.input.dependencyResolution.dependencies.push({
+        const resolvedDependency = {
             path: dependencyPath,
             reason: request.reason,
             requiredFor: request.requiredFor,
             content: dependencyContent,
-        });
+        };
+        const existingDependencyIndex =
+            workflow.input.dependencyResolution.dependencies.findIndex(
+                (item) => item.path === dependencyPath
+            );
+
+        if (existingDependencyIndex >= 0) {
+            workflow.input.dependencyResolution.dependencies[
+                existingDependencyIndex
+            ] = resolvedDependency;
+        } else {
+            workflow.input.dependencyResolution.dependencies.push(
+                resolvedDependency
+            );
+        }
+
         workflow.input.dependencyResolution.requestedPath = null;
         workflow.input.dependencyResolution.status = "source_ready";
         await persist(tabId, workflow);
