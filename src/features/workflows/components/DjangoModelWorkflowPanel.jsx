@@ -160,6 +160,7 @@ function getBatchStatusLabel(batch) {
         [BATCH_STATUS.RUNNING]: "Running",
         [BATCH_STATUS.PAUSED]: "Paused",
         [BATCH_STATUS.FAILED]: "Failed",
+        [BATCH_STATUS.INTERRUPTED]: "Interrupted",
         [BATCH_STATUS.COMPLETED]: "Completed",
         [BATCH_STATUS.STOPPED]: "Stopped",
     };
@@ -2631,7 +2632,7 @@ async function executeWorkflow(initialWorkflow) {
                                     </button>
                                 </>
 
-                            ) : batch.status === BATCH_STATUS.FAILED ? (
+                            ) : [BATCH_STATUS.FAILED, BATCH_STATUS.INTERRUPTED].includes(batch.status) ? (
 
                                 <button
                                     type="button"
@@ -2639,7 +2640,7 @@ async function executeWorkflow(initialWorkflow) {
                                     className="col-span-2 flex items-center justify-center gap-2 rounded-lg bg-amber-600 px-3 py-3 text-xs font-semibold text-white hover:bg-amber-700"
                                 >
                                     <RotateCcw size={15} />
-                                    Prepare Failed Model for Retry
+                                    {batch.status === BATCH_STATUS.INTERRUPTED ? "Recover Interrupted Model" : "Prepare Failed Model for Retry"}
                                 </button>
 
                             ) : batch.status !== BATCH_STATUS.COMPLETED &&
