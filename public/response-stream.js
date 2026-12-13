@@ -383,6 +383,8 @@
                 response: result,
             });
         } catch (error) {
+            let captureError = error;
+
             if (state.terminalSeen) {
                 try {
                     const result = validateCompletedCapture(state);
@@ -393,7 +395,7 @@
 
                     return;
                 } catch (validationError) {
-                    error = new Error(
+                    captureError = new Error(
                         validationError.message || "ChatGPT response validation failed.",
                         { cause: error }
                     );
@@ -402,7 +404,7 @@
 
             sendToContent("ERROR", captureId, {
                 error:
-                    error.message ||
+                    captureError.message ||
                     "ChatGPT response capture failed.",
             });
         } finally {
