@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 
 import {
     AlertCircle,
@@ -21,10 +21,6 @@ import {
     retryWorkflowTask,
     recoverInterruptedWorkflow,
 } from "../services/workflowService.js";
-
-import {
-    createWorkflowExecutionController,
-} from "../services/workflowExecutionService.js";
 
 import {
     isInitFilePath,
@@ -205,15 +201,28 @@ export default function DjangoModelWorkflowPanel({
     nativeWorkingDirectory,
     treeText,
     readNativeProjectFile,
-    writeNativeProjectFile,
     getNativeProjectFiles,
     getWorkflowAuthorization,
-    sendPromptToChatGPT,
 }) {
     const [workflow, setWorkflow] = useState(null);
     const [batch, setBatch] = useState(null);
 
-    const [modelPath, setModelPath] = useState("");
+    const [modelPathOverride, setModelPathOverride] = useState(null);
+    const defaultModelPath = useMemo(() => {
+        if (!Array.isArray(nativeProjectFiles)) return "";
+
+        return nativeProjectFiles.find((path) => {
+            const normalized = path.replace(/\\/g, "/");
+
+            return (
+                !isInitFilePath(normalized) &&
+                normalized.endsWith(".py") &&
+                normalized.includes("/models/")
+            );
+        }) || "";
+    }, [nativeProjectFiles]);
+    const modelPath = modelPathOverride ?? defaultModelPath;
+    const setModelPath = setModelPathOverride;
 
     const [sourceMode, setSourceMode] = useState("full");
 
@@ -224,7 +233,12 @@ export default function DjangoModelWorkflowPanel({
     const [batchMode, setBatchMode] = useState(BATCH_MODE.MANUAL);
 
 
-    const [discoveredModels, setDiscoveredModels] = useState([]);
+    const discoveredModels = useMemo(
+        () => Array.isArray(nativeProjectFiles)
+            ? discoverDjangoModelFiles(nativeProjectFiles)
+            : [],
+        [nativeProjectFiles]
+    );
     const [selectedModels, setSelectedModels] = useState([]);
 
     const [isLoading, setIsLoading] = useState(false);
@@ -249,10 +263,11 @@ export default function DjangoModelWorkflowPanel({
 
     const executionContextRef = useRef(null);
 
-    activeTabIdRef.current = activeTabId;
-    nativeProjectIdRef.current = nativeProjectId;
-    nativeWorkingDirectoryRef.current =
-        nativeWorkingDirectory || "";
+    useEffect(() => {
+        activeTabIdRef.current = activeTabId;
+        nativeProjectIdRef.current = nativeProjectId;
+        nativeWorkingDirectoryRef.current = nativeWorkingDirectory || "";
+    }, [activeTabId, nativeProjectId, nativeWorkingDirectory]);
 
     // --------------------------------------------------------
     // BACKGROUND MESSAGE/EVENT HANDLING
@@ -488,7 +503,7 @@ export default function DjangoModelWorkflowPanel({
             setEvents([]);
             setError("");
             setNotice("");
-            setModelPath("");
+            setModelPath(null);
 
             if (
                 activeTabId === null ||
@@ -602,7 +617,7 @@ export default function DjangoModelWorkflowPanel({
                 setWorkflow(selectedWorkflow);
 
                 setModelPath(
-                    selectedWorkflow?.input?.modelPath || ""
+                    selectedWorkflow?.input?.modelPath || null
                 );
 
                 if (restoredBatch) {
@@ -650,21 +665,10 @@ export default function DjangoModelWorkflowPanel({
     // ---------------------------------------------------------
 
     useEffect(() => {
-        if (!Array.isArray(nativeProjectFiles)) {
-            setDiscoveredModels([]);
-            return;
-        }
-
-        const models = discoverDjangoModelFiles(
-            nativeProjectFiles
-        );
-
-        setDiscoveredModels(models);
-
         setSelectedModels((previous) =>
-            previous.filter((path) => models.includes(path))
+            previous.filter((path) => discoveredModels.includes(path))
         );
-    }, [nativeProjectFiles]);
+    }, [discoveredModels]);
 
 
     // Keep the saved, not-yet-started execution list synchronized with
@@ -771,34 +775,6 @@ export default function DjangoModelWorkflowPanel({
     }, [
         nativeProjectId,
         nativeWorkingDirectory,
-    ]);
-
-
-    // ---------------------------------------------------------
-    // DEFAULT MODEL FILE
-    // ---------------------------------------------------------
-
-    useEffect(() => {
-        if (!nativeProjectFiles?.length || modelPath) {
-            return;
-        }
-
-        const candidate = nativeProjectFiles.find((path) => {
-            const normalized = path.replace(/\\/g, "/");
-
-            return (
-                !isInitFilePath(normalized) &&
-                normalized.endsWith(".py") &&
-                normalized.includes("/models/")
-            );
-        });
-
-        if (candidate) {
-            setModelPath(candidate);
-        }
-    }, [
-        nativeProjectFiles,
-        modelPath,
     ]);
 
 
@@ -1046,137 +1022,6 @@ async function handleCancelDestinations() {
 
     setDestinationDialog(null);
 }
-
-
-    // ---------------------------------------------------------
-    // RUN ONE WORKFLOW
-    // ---------------------------------------------------------
-
-    async function runWorkflowController({
-        initialWorkflow,
-        runTabId,
-        runProjectId,
-        runWorkingDirectory,
-        preparationMode,
-        onWorkflowChange,
-        preserveExecutionContext = false,
-    }) {
-        const controller = createWorkflowExecutionController({
-            definition: DJANGO_MODEL_WORKFLOW,
-
-            readFile: async (path) => (
-                readNativeProjectFile(
-                    runProjectId,
-                    path,
-                    runWorkingDirectory
-                )
-            ),
-
-            writeFile: async (path, content) => (
-                writeNativeProjectFile(
-                    runProjectId,
-                    path,
-                    content,
-                    runWorkingDirectory
-                )
-            ),
-
-            listFiles: async () => (
-                getNativeProjectFiles(
-                    runProjectId,
-                    runWorkingDirectory
-                )
-            ),
-
-            sendPrompt: async (prompt) => (
-                sendPromptToChatGPT(
-                    prompt,
-                    true,
-                    true,
-                    600000,
-                    runTabId
-                )
-            ),
-
-            confirmDestinations: async (confirmation) => {
-                const contextIsCurrent =
-                    mountedRef.current &&
-                    activeTabIdRef.current === runTabId &&
-                    nativeProjectIdRef.current === runProjectId &&
-                    nativeWorkingDirectoryRef.current ===
-                        runWorkingDirectory &&
-                    !stopRequestedRef.current;
-
-                if (!contextIsCurrent) {
-                    return null;
-                }
-
-                return requestDestinationConfirmation(
-                    confirmation
-                );
-            },
-
-            onStateChange: (updatedWorkflow) => {
-                if (
-                    !mountedRef.current ||
-                    activeTabIdRef.current !== runTabId ||
-                    nativeProjectIdRef.current !== runProjectId
-                ) {
-                    return;
-                }
-
-                setWorkflow(updatedWorkflow);
-                onWorkflowChange?.(updatedWorkflow);
-            },
-
-            onEvent: (event) => {
-                if (
-                    !mountedRef.current ||
-                    activeTabIdRef.current !== runTabId ||
-                    nativeProjectIdRef.current !== runProjectId
-                ) {
-                    return;
-                }
-
-                setEvents((previous) => [
-                    ...previous,
-                    event,
-                ].slice(-40));
-            },
-
-            shouldStop: () => (
-                stopRequestedRef.current ||
-                activeTabIdRef.current !== runTabId ||
-                nativeProjectIdRef.current !== runProjectId ||
-                nativeWorkingDirectoryRef.current !==
-                    runWorkingDirectory
-            ),
-        });
-
-        try {
-            return await controller.run({
-                tabId: runTabId,
-                workflow: initialWorkflow,
-                sourceModes: {
-                    model: preparationMode,
-                },
-            });
-
-        } finally {
-            if (!preserveExecutionContext) {
-                const execution = executionContextRef.current;
-
-                if (
-                    execution?.tabId === runTabId &&
-                    execution?.projectId === runProjectId &&
-                    execution?.workingDirectory ===
-                        runWorkingDirectory
-                ) {
-                    executionContextRef.current = null;
-                }
-            }
-        }
-    }
 
 
     // ---------------------------------------------------------
