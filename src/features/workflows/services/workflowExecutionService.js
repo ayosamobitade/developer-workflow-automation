@@ -980,7 +980,7 @@ export function createWorkflowExecutionController({
         if (!dependencyContent.trim()) {
             const workingDirectory = String(
                 workflow.input?.workingDirectory || ""
-            ).replace(/\\\\/g, "/").replace(/^\\/+|\\/+$/g, "");
+            ).replaceAll("\\", "/").replace(/^\/+|\/+$/g, "");
 
             if (
                 workingDirectory &&
