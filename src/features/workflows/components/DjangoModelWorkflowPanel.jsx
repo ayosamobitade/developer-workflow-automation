@@ -222,7 +222,6 @@ export default function DjangoModelWorkflowPanel({
         }) || "";
     }, [nativeProjectFiles]);
     const modelPath = modelPathOverride ?? defaultModelPath;
-    const setModelPath = setModelPathOverride;
 
     const [sourceMode, setSourceMode] = useState("full");
 
@@ -239,7 +238,13 @@ export default function DjangoModelWorkflowPanel({
             : [],
         [nativeProjectFiles]
     );
-    const [selectedModels, setSelectedModels] = useState([]);
+    const [selectedModelSelection, setSelectedModels] = useState([]);
+    const selectedModels = useMemo(
+        () => selectedModelSelection.filter((path) =>
+            discoveredModels.includes(path)
+        ),
+        [selectedModelSelection, discoveredModels]
+    );
 
     const [isLoading, setIsLoading] = useState(false);
     const [isRunning, setIsRunning] = useState(false);
@@ -503,7 +508,7 @@ export default function DjangoModelWorkflowPanel({
             setEvents([]);
             setError("");
             setNotice("");
-            setModelPath(null);
+            setModelPathOverride(null);
 
             if (
                 activeTabId === null ||
@@ -616,7 +621,7 @@ export default function DjangoModelWorkflowPanel({
 
                 setWorkflow(selectedWorkflow);
 
-                setModelPath(
+                setModelPathOverride(
                     selectedWorkflow?.input?.modelPath || null
                 );
 
@@ -657,18 +662,7 @@ export default function DjangoModelWorkflowPanel({
         return () => {
             cancelled = true;
         };
-    }, [activeTabId]);
-
-
-    // ---------------------------------------------------------
-    // DISCOVER MODEL FILES
-    // ---------------------------------------------------------
-
-    useEffect(() => {
-        setSelectedModels((previous) =>
-            previous.filter((path) => discoveredModels.includes(path))
-        );
-    }, [discoveredModels]);
+    }, [activeTabId, setModelPathOverride]);
 
 
     // Keep the saved, not-yet-started execution list synchronized with
@@ -715,7 +709,7 @@ export default function DjangoModelWorkflowPanel({
         return () => {
             cancelled = true;
         };
-    }, [selectedModels, batch?.id, batch?.status, isRunning, activeTabId, sourceMode]);
+    }, [selectedModels, batch, isRunning, activeTabId, sourceMode]);
 
     function handleSelectAllModels() {
         setSelectedModels([...discoveredModels]);
@@ -764,7 +758,7 @@ export default function DjangoModelWorkflowPanel({
             workingDirectory: nativeWorkingDirectory || "",
         };
 
-        setModelPath(null);
+        setModelPathOverride(null);
         setWorkflow(null);
         setBatch(null);
         setEvents([]);
@@ -775,6 +769,7 @@ export default function DjangoModelWorkflowPanel({
     }, [
         nativeProjectId,
         nativeWorkingDirectory,
+        setModelPathOverride,
     ]);
 
 
@@ -903,35 +898,6 @@ export default function DjangoModelWorkflowPanel({
     // ---------------------------------------------------------
     // DESTINATION CONFIRMATION
     // ---------------------------------------------------------
-
-    function requestDestinationConfirmation({
-        taskId,
-        destinations,
-    }) {
-        if (destinationResolverRef.current) {
-            destinationResolverRef.current(null);
-            destinationResolverRef.current = null;
-        }
-
-        const entries = getDestinationEntries(
-            destinations,
-            taskId
-        );
-
-        if (!entries.length) {
-            return Promise.resolve(null);
-        }
-
-        return new Promise((resolve) => {
-            destinationResolverRef.current = resolve;
-
-            setDestinationDialog({
-                taskId,
-                entries,
-            });
-        });
-    }
-
 
     function handleDestinationPathChange(key, path) {
         setDestinationDialog((previous) => {
@@ -1322,7 +1288,7 @@ async function executeWorkflow(initialWorkflow) {
             const selected = batchWorkflow || refreshedWorkflow;
 
             setWorkflow(selected);
-            setModelPath(selected?.input?.modelPath || null);
+            setModelPathOverride(selected?.input?.modelPath || null);
             setNotice(
                 status?.run
                     ? "Execution is still active. Saved progress has been refreshed."
@@ -1884,7 +1850,7 @@ async function executeWorkflow(initialWorkflow) {
                             list="promptflow-model-paths"
                             value={modelPath}
                             onChange={(event) =>
-                                setModelPath(event.target.value)
+                                setModelPathOverride(event.target.value)
                             }
                             disabled={
                                 isRunning ||
