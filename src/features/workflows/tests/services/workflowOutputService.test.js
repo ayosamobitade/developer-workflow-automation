@@ -39,5 +39,5 @@ test("preserves meaningful leading and trailing whitespace when no outer fence e
 
 test("does not strip internal code fences", () => {
     const source = "def example():\n    return ```text```\n";
-    assert.equal(stripOuterCodeFence(source), source);
+    assert.equal(stripOuterCodeFence(`\n${source}\n`), source);
 });
