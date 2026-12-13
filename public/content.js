@@ -976,7 +976,7 @@ function getAssistantMessageText(element) {
                     .filter(Boolean)
                     .at(-1) || "";
 
-                if (/(?:\(|\[|\{|=|,|\.|\\\\|->|=>)\s*$/.test(lastCodeLine)) {
+                if (/(?:\(|\[|\{|=|,|\.|\\|->|=>)\s*$/.test(lastCodeLine)) {
                     throw new Error(
                         "ChatGPT's rendered code ends with an incomplete expression. PromptFlow refused to copy potentially truncated code."
                     );
