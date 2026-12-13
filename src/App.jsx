@@ -280,38 +280,11 @@ function App() {
             if (previousRootToken) await revokeSession(previousRootToken);
         }
 
-        if (directory === "") {
-            // Root access is an independent read capability. Do not replace
-            // the active working-directory read/write capabilities when a
-            // workspace refresh lists the project root. Background workflows
-            // may still be using those scoped tokens after a tab switch.
-            return record.rootReadToken;
-        }
-
-        if (
-            record.readDirectory === directory &&
-            isSessionValid(record.readToken, record.readExpiresAt)
-        ) {
-            return record.readToken;
-        }
-
-        const previousReadToken = record.readToken;
-        const previousWriteToken = record.writeToken;
-        const scopedSession = await createSession(projectId, directory, "read");
-        record.readToken = scopedSession.token;
-        record.readExpiresAt = scopedSession.expires_at;
-        record.readDirectory = directory;
-        record.writeToken = null;
-        record.writeExpiresAt = null;
-        record.writeDirectory = null;
-        await persistSessionRecord(tabId, record);
-
-        const tokens = [...new Set([
-            previousReadToken !== record.rootReadToken ? previousReadToken : null,
-            previousWriteToken,
-        ].filter(Boolean))];
-        await Promise.allSettled(tokens.map(revokeSession));
-        return record.readToken;
+        // Read authorization is always rooted at the approved project.
+        // The native host uses the request directory only to scope listings;
+        // individual dependency reads may resolve anywhere under the project.
+        // Write authorization remains separately scoped to the active directory.
+        return record.rootReadToken;
     }, [createSession, loadSessionRecord, persistSessionRecord, revokeSession, revokeTabSessions]);
 
     const ensureWriteSession = useCallback(async (projectId, directory = nativeWorkingDirectory, tabId = activeTabId) => {
