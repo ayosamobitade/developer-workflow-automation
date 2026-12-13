@@ -361,9 +361,12 @@ async function runWorkflow(message) {
                 content,
             }),
 
+            // Dependency discovery is project-wide. The native host only
+            // permits this because readToken is a project-root read session;
+            // writes still use the exact selected workingDirectory below.
             listFiles: () => listProjectFiles({
                 projectId,
-                workingDirectory,
+                workingDirectory: "",
                 readToken,
             }),
 
@@ -510,9 +513,12 @@ async function runBatch(message) {
                 path,
             }),
 
+            // Dependency discovery is project-wide. The native host only
+            // permits this because readToken is a project-root read session;
+            // writes still use the exact selected workingDirectory below.
             listFiles: () => listProjectFiles({
                 projectId,
-                workingDirectory,
+                workingDirectory: "",
                 readToken,
             }),
 
