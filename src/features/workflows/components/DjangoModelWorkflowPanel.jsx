@@ -764,7 +764,7 @@ export default function DjangoModelWorkflowPanel({
             workingDirectory: nativeWorkingDirectory || "",
         };
 
-        setModelPath("");
+        setModelPath(null);
         setWorkflow(null);
         setBatch(null);
         setEvents([]);
@@ -1322,7 +1322,7 @@ async function executeWorkflow(initialWorkflow) {
             const selected = batchWorkflow || refreshedWorkflow;
 
             setWorkflow(selected);
-            if (selected?.input?.modelPath) setModelPath(selected.input.modelPath);
+            setModelPath(selected?.input?.modelPath || null);
             setNotice(
                 status?.run
                     ? "Execution is still active. Saved progress has been refreshed."
