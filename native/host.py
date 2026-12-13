@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 
+import ast
 import hashlib
 import json
 import os
@@ -1127,6 +1128,22 @@ def write_project_file(
 
     if not isinstance(content, str):
         raise ValueError("File content must be a string.")
+
+    # Parse generated Python before opening or modifying the destination.
+    # This prevents syntactically truncated files from being written.
+    if Path(relative_path).suffix.lower() == ".py":
+        try:
+            ast.parse(content, filename=relative_path)
+        except SyntaxError as error:
+            location = (
+                f"line {error.lineno}, column {error.offset}: {error.msg}"
+                if error.lineno is not None
+                else error.msg
+            )
+            raise ValueError(
+                f"Generated Python file '{relative_path}' is syntactically "
+                f"incomplete or invalid ({location}). The file was not written."
+            ) from error
 
     # if Path(relative_path).suffix.lower() == ".py":
     #     try:
