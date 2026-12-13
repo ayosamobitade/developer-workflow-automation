@@ -946,9 +946,12 @@ export async function startWorkflowBatch({
         );
     }
 
-    if (batch.status === BATCH_STATUS.FAILED) {
+    if (
+        batch.status === BATCH_STATUS.FAILED ||
+        batch.status === BATCH_STATUS.INTERRUPTED
+    ) {
         throw new Error(
-            "This batch has a failed model. Retry or skip that model before continuing."
+            "This batch has a failed or interrupted model. Retry or skip that model before continuing."
         );
     }
 
@@ -1447,7 +1450,7 @@ export async function recoverInterruptedBatch(tabId, batchId) {
         current.status = allModelsFinished
             ? BATCH_STATUS.COMPLETED
             : runningModel?.status === BATCH_MODEL_STATUS.FAILED
-                ? BATCH_STATUS.FAILED
+                ? BATCH_STATUS.INTERRUPTED
                 : BATCH_STATUS.READY;
 
         current.error = current.status === BATCH_STATUS.FAILED
@@ -1464,9 +1467,12 @@ export async function recoverInterruptedBatch(tabId, batchId) {
 export async function retryBatchModel(tabId, batchId) {
     const batch = await getCurrentBatch(tabId, batchId);
 
-    if (batch.status !== BATCH_STATUS.FAILED) {
+    if (
+        batch.status !== BATCH_STATUS.FAILED &&
+        batch.status !== BATCH_STATUS.INTERRUPTED
+    ) {
         throw new Error(
-            "Only a failed batch can have its failed model retried."
+            "Only a failed or interrupted batch can have its model retried."
         );
     }
 
