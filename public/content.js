@@ -1363,11 +1363,11 @@ async function handlePromptMessage(message) {
         }
 
         const expectedOutputIds = getExpectedOutputIds(prompt);
-        if (!expectedOutputIds.length) {
-            throw new Error(
-                "PromptFlow could not identify the required output markers in the workflow prompt. No files were generated or written."
-            );
-        }
+        // Do not reject a prompt solely because it has no file-output IDs.
+        // A dependency-resolution turn is a valid control-flow response and
+        // is validated independently by hasCompleteDependencyRequest().
+        // Ordinary file output still fails closed in
+        // hasCompleteWorkflowOutput() when no expected IDs are available.
         let lastError = null;
 
         for (let attempt = 1; attempt <= MAX_RESPONSE_ATTEMPTS; attempt += 1) {
