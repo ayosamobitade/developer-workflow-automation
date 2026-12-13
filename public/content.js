@@ -917,11 +917,17 @@ function getAssistantMessageText(element) {
         if (!originalContent || !clonedSurface) continue;
 
         const editorView = originalContent.cmView?.view;
-        if (editorView?.state?.doc) {
-            const pre = document.createElement("pre");
-            pre.textContent = editorView.state.doc.toString();
-            clonedSurface.replaceWith(pre);
+        if (!editorView?.state?.doc) {
+            // CodeMirror may virtualize its DOM. Its visible text is not a
+            // reliable complete source file, so never accept it as a fallback.
+            throw new Error(
+                "ChatGPT's code editor did not expose its complete document. PromptFlow will wait for the authoritative response stream instead of copying partial code."
+            );
         }
+
+        const pre = document.createElement("pre");
+        pre.textContent = editorView.state.doc.toString();
+        clonedSurface.replaceWith(pre);
     }
 
     return (clone.innerText || clone.textContent || "").trim();
