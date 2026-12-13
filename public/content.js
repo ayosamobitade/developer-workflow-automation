@@ -908,28 +908,86 @@ function getAssistantMessages() {
 
 function getAssistantMessageText(element) {
     if (!element) return "";
+
     const clone = element.cloneNode(true);
-    const originalSurfaces = Array.from(element.querySelectorAll('[class*="CodeSurface"]'));
-    const clonedSurfaces = Array.from(clone.querySelectorAll('[class*="CodeSurface"]'));
+    const surfaceSelector = '[class*="CodeSurface"], .cm-editor, pre';
+    const originalSurfaces = Array.from(
+        element.querySelectorAll(surfaceSelector)
+    ).filter((surface) => !surface.parentElement?.closest(surfaceSelector));
+    const clonedSurfaces = Array.from(
+        clone.querySelectorAll(surfaceSelector)
+    ).filter((surface) => !surface.parentElement?.closest(surfaceSelector));
 
-    for (let index = 0; index < clonedSurfaces.length; index += 1) {
-        const originalContent = originalSurfaces[index]?.querySelector(".cm-content");
+    if (originalSurfaces.length !== clonedSurfaces.length) {
+        throw new Error(
+            "ChatGPT's rendered code blocks changed during capture. PromptFlow refused to copy an incomplete response."
+        );
+    }
+
+    for (let index = 0; index < originalSurfaces.length; index += 1) {
+        const originalSurface = originalSurfaces[index];
         const clonedSurface = clonedSurfaces[index];
-        if (!originalContent || !clonedSurface) continue;
+        const originalContent =
+            originalSurface.matches(".cm-editor")
+                ? originalSurface.querySelector(".cm-content")
+                : originalSurface.querySelector(".cm-content");
 
-        const editorView = originalContent.cmView?.view;
-        if (!editorView?.state?.doc) {
-            // CodeMirror may virtualize its DOM. Its visible text is not a
-            // reliable complete source file, so never accept it as a fallback.
+        let sourceCode;
+
+        if (originalContent) {
+            const editorView = originalContent.cmView?.view;
+            if (!editorView?.state?.doc) {
+                throw new Error(
+                    "ChatGPT's code editor did not expose its complete document. PromptFlow refused to copy potentially truncated code."
+                );
+            }
+            sourceCode = editorView.state.doc.toString();
+        } else if (originalSurface.matches("pre")) {
+            // A semantic <pre> is a safe fallback because its text content is
+            // source, unlike the surrounding code-block toolbar and labels.
+            sourceCode = originalSurface.innerText || originalSurface.textContent || "";
+        } else {
             throw new Error(
-                "ChatGPT's code editor did not expose its complete document. PromptFlow will wait for the authoritative response stream instead of copying partial code."
+                "PromptFlow detected a ChatGPT code block but could not access its complete source. The response was not copied."
+            );
+        }
+
+        if (!sourceCode.trim()) {
+            throw new Error(
+                "PromptFlow detected an empty rendered code block and refused to copy the response."
             );
         }
 
         const pre = document.createElement("pre");
-        pre.textContent = editorView.state.doc.toString();
-        clonedSurface.replaceWith(pre);
+        pre.textContent = sourceCode;
+
+        // ChatGPT can render a language label and Run/Copy controls beside
+        // the editor. Replace the whole code surface when possible so those
+        // UI labels can never become part of the saved source file.
+        const hasToolbar = Boolean(
+            originalSurface.parentElement?.querySelector(
+                "button, [role='toolbar'], [role='button']"
+            )
+        );
+        const clonedParent = clonedSurface.parentElement;
+
+        if (
+            hasToolbar &&
+            clonedParent &&
+            clonedParent !== clone &&
+            clonedParent.querySelector("button, [role='toolbar'], [role='button']")
+        ) {
+            clonedParent.replaceWith(pre);
+        } else {
+            clonedSurface.replaceWith(pre);
+        }
     }
+
+    // Remove any remaining interactive response chrome. These controls are
+    // not part of the assistant's message or the requested source file.
+    clone.querySelectorAll(
+        "button, [role='button'], [role='toolbar'], [data-testid*='copy' i], [data-testid*='run' i]"
+    ).forEach((node) => node.remove());
 
     return (clone.innerText || clone.textContent || "").trim();
 }
