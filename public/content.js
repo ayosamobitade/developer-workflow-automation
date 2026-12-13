@@ -1030,13 +1030,49 @@ function getAssistantMessageText(element) {
     return (clone.innerText || clone.textContent || "").trim();
 }
 
-function getAssistantSnapshot() {
+function getAssistantSnapshots() {
     const messages = getAssistantMessages();
-    const element = messages.at(-1) || null;
-    return {
-        element,
-        count: messages.length,
-        text: getAssistantMessageText(element),
+
+    return messages
+        .map((element, index) => {
+            try {
+                return {
+                    element,
+                    index,
+                    count: messages.length,
+                    text: getAssistantMessageText(element),
+                };
+            } catch (error) {
+                console.warn(
+                    "[PromptFlow] Skipping an unreadable assistant response candidate.",
+                    { index, error: error?.message || String(error) }
+                );
+                return null;
+            }
+        })
+        .filter((snapshot) => snapshot?.text);
+}
+
+function getAssistantSnapshot(expectedOutputIds = []) {
+    const snapshots = getAssistantSnapshots();
+    const completeSnapshots = expectedOutputIds.length
+        ? snapshots.filter((snapshot) =>
+            hasCompleteWorkflowResponse(snapshot.text, expectedOutputIds)
+        )
+        : [];
+
+    // ChatGPT can expose more than one response container for the same
+    // rendered turn. Prefer a candidate with every required output block;
+    // only fall back to DOM order when no complete candidate is available.
+    const selected = (
+        completeSnapshots.length ? completeSnapshots : snapshots
+    ).at(-1);
+
+    return selected || {
+        element: null,
+        index: -1,
+        count: snapshots.length,
+        text: "",
     };
 }
 
@@ -1230,46 +1266,78 @@ async function waitForAssistantResponseRecovery({
     const startedAt = Date.now();
     let responseStarted = false;
     let lastResponseText = "";
+    let lastResponseElement = null;
     let lastChangeAt = 0;
 
     while (Date.now() - startedAt < timeout) {
         const now = Date.now();
         const generating = isChatGPTGenerating();
-        let snapshot = null;
+        let candidates = [];
 
         try {
-            snapshot = getAssistantSnapshot();
+            candidates = getAssistantSnapshots();
         } catch (error) {
             console.warn("[PromptFlow] Waiting for rendered response to become readable.", error);
         }
 
-        if (snapshot?.text) {
-            const isNewResponse =
-                snapshot.element !== previousSnapshot?.element ||
-                snapshot.count > (previousSnapshot?.count || 0) ||
-                (
-                    snapshot.element === previousSnapshot?.element &&
-                    snapshot.text !== previousSnapshot?.text
+        // Ignore old conversation messages. Evaluate every newly-created or
+        // changed candidate instead of assuming the last DOM node is the
+        // authoritative response container.
+        const newCandidates = candidates.filter((candidate) =>
+            candidate.element !== previousSnapshot?.element ||
+            candidate.text !== previousSnapshot?.text
+        );
+
+        const completeCandidates = newCandidates.filter((candidate) =>
+            hasCompleteWorkflowResponse(candidate.text, expectedOutputIds)
+        );
+
+        // A complete candidate wins even if another response wrapper appears
+        // later in the DOM with only a partial rendering of the same answer.
+        const selected = (
+            completeCandidates.length ? completeCandidates : newCandidates
+        ).at(-1);
+
+        if (selected?.text) {
+            const changed =
+                !responseStarted ||
+                selected.text !== lastResponseText ||
+                selected.element !== lastResponseElement;
+
+            if (changed) {
+                responseStarted = true;
+                lastResponseText = selected.text;
+                lastResponseElement = selected.element;
+                lastChangeAt = now;
+            }
+
+            if (generating) {
+                lastChangeAt = now;
+            } else if (now - lastChangeAt >= RESPONSE_RECOVERY_STABILITY_MS) {
+                const complete = hasCompleteWorkflowResponse(
+                    selected.text,
+                    expectedOutputIds
                 );
 
-            if (isNewResponse) {
-                if (!responseStarted || snapshot.text !== lastResponseText) {
-                    responseStarted = true;
-                    lastResponseText = snapshot.text;
-                    lastChangeAt = now;
-                }
+                console.info(
+                    "[PromptFlow] Selected rendered assistant response candidate.",
+                    {
+                        candidateCount: candidates.length,
+                        newCandidateCount: newCandidates.length,
+                        completeCandidateCount: completeCandidates.length,
+                        selectedCandidateIndex: selected.index,
+                        selectedLength: selected.text.length,
+                        complete,
+                    }
+                );
 
-                if (generating) {
-                    lastChangeAt = now;
-                } else if (now - lastChangeAt >= RESPONSE_RECOVERY_STABILITY_MS) {
-                    return {
-                        text: snapshot.text,
-                        completedAt: now,
-                        duration: now - startedAt,
-                        source: "chatgpt_dom_recovery",
-                        complete: hasCompleteWorkflowResponse(snapshot.text, expectedOutputIds),
-                    };
-                }
+                return {
+                    text: selected.text,
+                    completedAt: now,
+                    duration: now - startedAt,
+                    source: "chatgpt_dom_recovery",
+                    complete,
+                };
             }
         }
 
