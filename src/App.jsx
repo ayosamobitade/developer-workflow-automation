@@ -258,6 +258,9 @@ function App() {
 
     const ensureReadSession = useCallback(async (projectId, directory = "", tabId) => {
         if (!projectId) throw new Error("A registered project is required.");
+        if (typeof directory !== "string") {
+            throw new Error("The requested project directory must be a relative path.");
+        }
 
         const existingRecord = sessionsRef.current.get(tabId);
         if (existingRecord && existingRecord.projectId !== projectId) {
