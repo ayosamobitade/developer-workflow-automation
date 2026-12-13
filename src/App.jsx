@@ -122,7 +122,9 @@ function isSessionValid(token, expiresAt) {
 
 function App() {
     const [activeTabId, setActiveTabId] = useState(null);
-    const [workspaceReady, setWorkspaceReady] = useState(false);
+    const [workspaceReady, setWorkspaceReady] = useState(() => (
+        !globalThis.browser?.tabs || !globalThis.browser?.storage?.local
+    ));
     const [nativeConnected, setNativeConnected] = useState(false);
     const [nativeVersion, setNativeVersion] = useState("");
     const [nativeProjects, setNativeProjects] = useState([]);
@@ -449,7 +451,6 @@ function App() {
 
     useEffect(() => {
         if (!globalThis.browser?.tabs || !globalThis.browser?.storage?.local) {
-            setWorkspaceReady(true);
             return undefined;
         }
 
