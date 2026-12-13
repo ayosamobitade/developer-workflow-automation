@@ -51,7 +51,7 @@ test("removes a concatenated Python language badge without changing source", () 
         "class Example:",
         "    value = 1",
         "<<<PROMPTFLOW_OUTPUT_END:model>>>",
-    ].join("\\n");
+    ].join("\n");
 
     const result = extractWorkflowOutputs({
         response,
@@ -61,7 +61,7 @@ test("removes a concatenated Python language badge without changing source", () 
 
     assert.equal(
         result.outputs[0].content,
-        "import uuid\\n\\nclass Example:\\n    value = 1"
+        "import uuid\n\nclass Example:\n    value = 1"
     );
 });
 
@@ -75,7 +75,7 @@ test("removes a standalone Python language badge and optional Run label", () => 
         "class Example(models.Model):",
         "    pass",
         "<<<PROMPTFLOW_OUTPUT_END:model>>>",
-    ].join("\\n");
+    ].join("\n");
 
     const result = extractWorkflowOutputs({
         response,
@@ -85,7 +85,7 @@ test("removes a standalone Python language badge and optional Run label", () => 
 
     assert.equal(
         result.outputs[0].content,
-        "from django.db import models\\n\\nclass Example(models.Model):\\n    pass"
+        "from django.db import models\n\nclass Example(models.Model):\n    pass"
     );
 });
 
@@ -94,7 +94,7 @@ test("does not strip a Python identifier when it is actual source", () => {
         "<<<PROMPTFLOW_OUTPUT_START:model>>>",
         "Python = object()",
         "<<<PROMPTFLOW_OUTPUT_END:model>>>",
-    ].join("\\n");
+    ].join("\n");
 
     const result = extractWorkflowOutputs({
         response,
