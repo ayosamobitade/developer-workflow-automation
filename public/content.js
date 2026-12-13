@@ -820,7 +820,8 @@ function insertIntoComposer(editor, prompt) {
             data: prompt,
         }));
     }
-    editor.dispatchEvent(new InputEvent("input", { bubbles: true, inputType: "insertText", data: prompt }));
+    // execCommand already dispatches the input event. Do not dispatch a
+    // second synthetic event: React may process the same composer mutation twice.
 }
 
 function findSendButton(editor) {
@@ -884,7 +885,7 @@ function isChatGPTGenerating() {
 const RESPONSE_TIMEOUT_MS = 10 * 60 * 1000;
 const RESPONSE_RECOVERY_STABILITY_MS = 4000;
 const RESPONSE_RECOVERY_START_TIMEOUT_MS = 60000;
-const MAX_RESPONSE_ATTEMPTS = 3;
+const MAX_RESPONSE_ATTEMPTS = 1;
 
 function getExpectedOutputIds(prompt) {
     if (typeof prompt !== "string") return [];
@@ -1199,8 +1200,10 @@ async function insertAndSendPrompt(prompt, shouldCapture = false) {
     const expected = normalize(prompt);
     const actual = normalize(composerText);
 
-    if (!actual.includes(expected.slice(0, Math.min(80, expected.length)))) {
-        throw new Error("Prompt insertion could not be verified in ChatGPT's composer.");
+    if (actual !== expected) {
+        throw new Error(
+            "Prompt insertion failed integrity verification. The composer contains missing, extra, or altered text; PromptFlow did not submit it."
+        );
     }
     if (!editor.isConnected) {
         throw new Error("ChatGPT's composer changed before the prompt could be sent.");
@@ -1340,11 +1343,9 @@ async function handlePromptMessage(message) {
             }
 
             if (attempt < MAX_RESPONSE_ATTEMPTS) {
-                console.warn("[PromptFlow] The completed response was incomplete. Retrying the original prompt.", {
-                    nextAttempt: attempt + 1,
-                    maxAttempts: MAX_RESPONSE_ATTEMPTS,
-                });
-                await delay(1000 * attempt);
+                console.warn(
+                    "[PromptFlow] The response was incomplete. PromptFlow will not resubmit the instruction automatically because that could create duplicate assistant messages."
+                );
             }
         }
 
