@@ -1042,7 +1042,12 @@ function getAssistantSnapshot() {
 
 function hasCompleteWorkflowOutput(responseText, expectedOutputIds) {
     if (typeof responseText !== "string" || !responseText.trim()) return false;
-    if (!expectedOutputIds.length) return true;
+    // A workflow response without declared output IDs cannot be considered
+    // complete. Accepting an empty list would allow arbitrary short replies
+    // to pass capture and reach the workflow writer.
+    if (!Array.isArray(expectedOutputIds) || expectedOutputIds.length === 0) {
+        return false;
+    }
 
     return expectedOutputIds.every((outputId) => {
         const startMarker = "<<<PROMPTFLOW_OUTPUT_START:" + outputId + ">>>";
@@ -1358,6 +1363,11 @@ async function handlePromptMessage(message) {
         }
 
         const expectedOutputIds = getExpectedOutputIds(prompt);
+        if (!expectedOutputIds.length) {
+            throw new Error(
+                "PromptFlow could not identify the required output markers in the workflow prompt. No files were generated or written."
+            );
+        }
         let lastError = null;
 
         for (let attempt = 1; attempt <= MAX_RESPONSE_ATTEMPTS; attempt += 1) {
