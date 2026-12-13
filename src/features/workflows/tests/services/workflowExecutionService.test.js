@@ -885,6 +885,7 @@ test(
 
                 if (call === 2) {
                     assert.match(prompt, /DEPENDENCY SUBTASK SCOPE/);
+                    assert.match(prompt, /Create the comprehensive Django model file/);
                     assert.match(prompt, new RegExp(dependencyPath.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")));
                     assert.match(prompt, /Only output ID: model/);
                     assert.match(prompt, /Only destination path:/);
@@ -913,7 +914,7 @@ test(
         assert.equal(call, 4);
         assert.equal(sentPrompts[0], sentPrompts[3]);
         assert.doesNotMatch(
-            sentPrompts.join("\\n"),
+            sentPrompts.join("\n"),
             /dependency file you requested is not available yet/i
         );
         assert.match(sentPrompts[1], /DEPENDENCY SUBTASK SCOPE/);
