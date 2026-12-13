@@ -991,7 +991,7 @@ export function createWorkflowExecutionController({
 
             const workingDirectory = String(
                 workflow.input?.workingDirectory || ""
-            ).replaceAll("\\", "/").replace(/^\\/+|\\/+$/g, "");
+            ).replaceAll("\\", "/").replace(/^\/+|\/+$/g, "");
 
             if (
                 workingDirectory &&
