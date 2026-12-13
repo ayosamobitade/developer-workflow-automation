@@ -7,7 +7,6 @@ import {
 } from "../features/workflows/services/batchWorkflowService";
 
 const NATIVE_HOST = "com.samworld.promptflow";
-const NATIVE_MESSAGE_TYPE = "PROMPTFLOW_NATIVE";
 
 const MESSAGE_TYPES = {
     START: "PROMPTFLOW_BACKGROUND_WORKFLOW_START",
@@ -136,7 +135,8 @@ async function sendChatGPTMessage(chatTabId, message) {
             const detail = reloadError?.message || String(reloadError);
             throw new Error(
                 "PromptFlow could not refresh the ChatGPT tab to restore its content script. " +
-                detail
+                detail,
+                { cause: reloadError }
             );
         }
 
@@ -166,7 +166,8 @@ async function sendChatGPTMessage(chatTabId, message) {
             throw new Error(
                 "PromptFlow refreshed ChatGPT but its content script did not become ready within 30 seconds. " +
                 "Check that the PromptFlow extension is enabled and reload it." +
-                detail
+                detail,
+                { cause: lastReadinessError || undefined }
             );
         }
 
