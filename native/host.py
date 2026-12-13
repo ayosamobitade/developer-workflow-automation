@@ -1111,6 +1111,75 @@ def backup_open_file(project_id, relative_path, source_fd):
 
 
 
+def validate_generated_python(relative_path, content):
+    """Reject Python syntax errors and obviously unfinished Django model tests."""
+    try:
+        module = ast.parse(content, filename=relative_path)
+    except SyntaxError as error:
+        location = (
+            f"line {error.lineno}, column {error.offset}: {error.msg}"
+            if error.lineno is not None
+            else error.msg
+        )
+        raise ValueError(
+            f"Generated Python file '{relative_path}' is syntactically "
+            f"incomplete or invalid ({location}). The file was not written."
+        ) from error
+
+    normalized_path = relative_path.replace("\\\\", "/")
+    if "/tests/models/" not in f"/{normalized_path}" or not Path(relative_path).name.startswith("test_"):
+        return
+
+    test_functions = [
+        node
+        for node in ast.walk(module)
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+        and node.name.startswith("test_")
+    ]
+
+    if not test_functions:
+        raise ValueError(
+            f"Generated Django model test file '{relative_path}' contains "
+            "no test functions. The file was not written."
+        )
+
+    assertion_methods = {
+        "raises",
+        "warns",
+        "deprecated_call",
+        "fail",
+    }
+
+    for test_function in test_functions:
+        has_assertion = any(
+            isinstance(node, ast.Assert)
+            or (
+                isinstance(node, ast.Call)
+                and (
+                    (
+                        isinstance(node.func, ast.Attribute)
+                        and (
+                            node.func.attr.startswith("assert")
+                            or node.func.attr in assertion_methods
+                        )
+                    )
+                    or (
+                        isinstance(node.func, ast.Name)
+                        and node.func.id in assertion_methods
+                    )
+                )
+            )
+            for node in ast.walk(test_function)
+        )
+
+        if not has_assertion:
+            raise ValueError(
+                f"Generated test '{test_function.name}' in '{relative_path}' "
+                "contains no assertion or expected-exception check. "
+                "The file may be truncated or incomplete and was not written."
+            )
+
+
 def write_project_file(
     project_id,
     relative_path,
@@ -1129,21 +1198,9 @@ def write_project_file(
     if not isinstance(content, str):
         raise ValueError("File content must be a string.")
 
-    # Parse generated Python before opening or modifying the destination.
-    # This prevents syntactically truncated files from being written.
+    # Validate generated Python before opening or modifying the destination.
     if Path(relative_path).suffix.lower() == ".py":
-        try:
-            ast.parse(content, filename=relative_path)
-        except SyntaxError as error:
-            location = (
-                f"line {error.lineno}, column {error.offset}: {error.msg}"
-                if error.lineno is not None
-                else error.msg
-            )
-            raise ValueError(
-                f"Generated Python file '{relative_path}' is syntactically "
-                f"incomplete or invalid ({location}). The file was not written."
-            ) from error
+        validate_generated_python(relative_path, content)
 
     # if Path(relative_path).suffix.lower() == ".py":
     #     try:
