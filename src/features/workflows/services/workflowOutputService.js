@@ -79,7 +79,7 @@ function stripLeadingLanguageLabel(content, outputType) {
       : "(?:import\\b|export\\b|const\\b|let\\b|var\\b|function\\b|class\\b|interface\\b|type\\b|#)";
 
   const pattern = new RegExp(
-    `^\\s*${label}(?:[ \\t]*Run)?(?:[ \\t]*\\r?\\n[ \\t]*|(?=${sourceStart}))`,
+    `^\\s*${label}(?:(?:[ \\t]*\\r?\\n[ \\t]*(?:Run[ \\t]*\\r?\\n[ \\t]*)?)|(?:[ \\t]*Run)?(?=${sourceStart}))`,
     "i"
   );
 
