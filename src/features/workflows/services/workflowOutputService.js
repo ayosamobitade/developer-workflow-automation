@@ -52,6 +52,38 @@ export function stripOuterCodeFence(content) {
   );
 
   return match ? match[1] : framed;
+}
+
+/**
+ * Removes a language badge that ChatGPT's rendered code surface can
+ * concatenate with the first source line (for example, "Pythonimport uuid").
+ * Only remove the known language label for the declared output type, and
+ * only when the following text looks like the beginning of source code.
+ */
+function stripLeadingLanguageLabel(content, outputType) {
+  const language = String(outputType || "").trim().toLowerCase();
+  const labels = {
+    python: "python",
+    javascript: "javascript",
+    typescript: "typescript",
+    json: "json",
+  };
+  const label = labels[language];
+
+  if (!label) return content;
+
+  const sourceStart = language === "python"
+    ? "(?:from\\b|import\\b|class\\b|def\\b|async\\b|@|#|[A-Za-z_]\\w*\\s*=)"
+    : language === "json"
+      ? "[{\\[]"
+      : "(?:import\\b|export\\b|const\\b|let\\b|var\\b|function\\b|class\\b|interface\\b|type\\b|#)";
+
+  const pattern = new RegExp(
+    `^\\\\s*${label}(?:[ \\\\t]*Run)?(?:[ \\\\t]*\\\\r?\\\\n[ \\\\t]*|(?=${sourceStart}))`,
+    "i"
+  );
+
+  return content.replace(pattern, "");
 }/**
  * Extracts all expected output files from a ChatGPT response.
  *
@@ -138,7 +170,11 @@ export function extractWorkflowOutputs({
 
     const contentStart = startPosition + startMarker.length;
     const rawContent = response.slice(contentStart, endPosition);
-    const content = stripOuterCodeFence(rawContent);
+    const fencedContent = stripOuterCodeFence(rawContent);
+    const content = stripLeadingLanguageLabel(
+      fencedContent,
+      output.type
+    );
 
     if (!content.trim()) {
       throw new Error(`Output "${output.id}" contains no file content.`);
