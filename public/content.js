@@ -964,23 +964,21 @@ function getAssistantMessageText(element) {
         // ChatGPT can render a language label and Run/Copy controls beside
         // the editor. Replace the whole code surface when possible so those
         // UI labels can never become part of the saved source file.
-        const hasToolbar = Boolean(
-            originalSurface.parentElement?.querySelector(
-                "button, [role='toolbar'], [role='button']"
-            )
-        );
         const clonedParent = clonedSurface.parentElement;
-
-        if (
-            hasToolbar &&
-            clonedParent &&
-            clonedParent !== clone &&
-            clonedParent.querySelector("button, [role='toolbar'], [role='button']")
-        ) {
-            clonedParent.replaceWith(pre);
-        } else {
-            clonedSurface.replaceWith(pre);
+        if (clonedParent) {
+            Array.from(clonedParent.children).forEach((sibling) => {
+                if (
+                    sibling !== clonedSurface &&
+                    sibling.querySelector(
+                        "button, [role='toolbar'], [role='button']"
+                    )
+                ) {
+                    sibling.remove();
+                }
+            });
         }
+
+        clonedSurface.replaceWith(pre);
     }
 
     // Remove any remaining interactive response chrome. These controls are
