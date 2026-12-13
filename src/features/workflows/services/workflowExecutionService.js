@@ -978,6 +978,19 @@ export function createWorkflowExecutionController({
         let dependencyContent = dependency?.content || "";
 
         if (!dependencyContent.trim()) {
+            const workingDirectory = String(
+                workflow.input?.workingDirectory || ""
+            ).replace(/\\\\/g, "/").replace(/^\\/+|\\/+$/g, "");
+
+            if (
+                workingDirectory &&
+                !dependencyPath.startsWith(`${workingDirectory}/`)
+            ) {
+                throw new Error(
+                    `Dependency "${dependencyPath}" is missing and is outside the selected working directory "${workingDirectory}". PromptFlow can read dependencies anywhere inside the approved project, but it will not create or modify files outside the selected working directory. Select the appropriate app directory or the project root to generate this dependency.`
+                );
+            }
+
             // Keep ChatGPT's conversation state explicit: the requested file
             // is not available yet, and the next message will explain how to
             // create or otherwise resolve that dependency.
