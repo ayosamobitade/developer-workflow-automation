@@ -17,6 +17,7 @@ import {
     markWorkflowOutputWritten,
     completeWorkflowTask,
     retryWorkflowTask,
+    recoverInterruptedWorkflow,
 } from "./workflowService.js";
 
 import {
@@ -1388,6 +1389,47 @@ export async function stopWorkflowBatch(tabId, batchId) {
  *
  * Already-written outputs remain intact.
  */
+/**
+ * Mark a batch interrupted by a browser or computer shutdown as failed and
+ * retryable. The current model's saved workflow is recovered in place.
+ */
+export async function recoverInterruptedBatch(tabId, batchId) {
+    const batch = await getCurrentBatch(tabId, batchId);
+
+    if (batch.status !== BATCH_STATUS.RUNNING) {
+        return batch;
+    }
+
+    return mutateBatch(tabId, batchId, (current) => {
+        const runningModel = current.models.find(
+            (model) => model.status === BATCH_MODEL_STATUS.RUNNING
+        );
+
+        if (runningModel) {
+            if (runningModel.workflow) {
+                runningModel.workflow = recoverInterruptedWorkflow(
+                    runningModel.workflow
+                );
+            }
+            runningModel.status = BATCH_MODEL_STATUS.FAILED;
+            runningModel.error =
+                "Batch execution was interrupted by a browser or computer shutdown. Retry this model to continue from its saved checkpoint.";
+            runningModel.updatedAt = now();
+        }
+
+        current.status = BATCH_STATUS.FAILED;
+        current.pauseRequested = false;
+        current.stopRequested = false;
+        current.awaitingNext = false;
+        current.error =
+            "Batch execution was interrupted. Retry the failed model to resume.";
+        current.updatedAt = now();
+
+        return current;
+    });
+}
+
+
 export async function retryBatchModel(tabId, batchId) {
     const batch = await getCurrentBatch(tabId, batchId);
 
