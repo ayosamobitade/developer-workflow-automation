@@ -393,7 +393,10 @@
 
                     return;
                 } catch (validationError) {
-                    error = validationError;
+                    error = new Error(
+                        validationError.message || "ChatGPT response validation failed.",
+                        { cause: error }
+                    );
                 }
             }
 
