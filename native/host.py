@@ -345,7 +345,14 @@ def validate_authorization_session(
                 "Authorization session belongs to another project."
             )
 
-        if session.get("directory") != normalized_directory:
+        session_directory = session.get("directory", "")
+
+        # A project-root read session may inspect any directory or file
+        # inside the approved project. Write sessions remain strictly scoped
+        # to the exact working directory that was explicitly authorized.
+        if not (
+            operation == "read" and session_directory == ""
+        ) and session_directory != normalized_directory:
             raise ValueError(
                 "Authorization session belongs to another working directory."
             )
@@ -363,7 +370,8 @@ def validate_authorization_session(
 
         return {
             "project_id": project_id,
-            "directory": normalized_directory,
+            "directory": session_directory,
+            "requested_directory": normalized_directory,
             "permissions": permissions,
         }
 
@@ -1427,22 +1435,25 @@ def handle_request(request):
         )
 
         authorized_directory = session["directory"]
+        requested_directory = session["requested_directory"]
 
         if action == "list_files":
             return list_project_files(
                 project_id,
-                directory=authorized_directory,
+                directory=requested_directory,
             )
 
         if action == "list_directories":
             return list_project_directories(
                 project_id,
-                directory=authorized_directory,
+                directory=requested_directory,
             )
 
         if action == "read_file":
             relative_path = request.get("path")
             try:
+                # Read sessions rooted at the approved project may resolve
+                # dependencies outside the selected working directory.
                 return read_project_file(
                     project_id,
                     relative_path,
