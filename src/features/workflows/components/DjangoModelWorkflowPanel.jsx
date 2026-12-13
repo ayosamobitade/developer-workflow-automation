@@ -142,6 +142,8 @@ function getWorkflowStatusLabel(workflow) {
             return "Running";
         case "failed":
             return "Failed";
+        case "interrupted":
+            return "Interrupted";
         case "completed":
             return "Completed";
         default:
