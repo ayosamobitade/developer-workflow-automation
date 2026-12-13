@@ -978,26 +978,32 @@ export function createWorkflowExecutionController({
         let dependencyContent = dependency?.content || "";
 
         if (!dependencyContent.trim()) {
+            const notifyDependencyUnavailable = async (reason) => {
+                await sendPrompt(
+                    "The dependency file you requested is not available yet. Please follow the next instruction I will send you."
+                );
+                assertNotStopped(shouldStop);
+                emit("dependency_unavailable", {
+                    path: dependencyPath,
+                    reason,
+                });
+            };
+
             const workingDirectory = String(
                 workflow.input?.workingDirectory || ""
-            ).replaceAll("\\", "/").replace(/^\/+|\/+$/g, "");
+            ).replaceAll("\\", "/").replace(/^\\/+|\\/+$/g, "");
 
             if (
                 workingDirectory &&
                 !dependencyPath.startsWith(`${workingDirectory}/`)
             ) {
+                await notifyDependencyUnavailable(
+                    "The requested path is outside the selected working directory."
+                );
                 throw new Error(
                     `Dependency "${dependencyPath}" is missing and is outside the selected working directory "${workingDirectory}". PromptFlow can read dependencies anywhere inside the approved project, but it will not create or modify files outside the selected working directory. Select the appropriate app directory or the project root to generate this dependency.`
                 );
             }
-
-            // Keep ChatGPT's conversation state explicit: the requested file
-            // is not available yet, and the next message will explain how to
-            // create or otherwise resolve that dependency.
-            await sendPrompt(
-                "The dependency file you requested is not available yet. Please follow the next instruction I will send you."
-            );
-            assertNotStopped(shouldStop);
 
             emit("dependency_generation_started", {
                 path: dependencyPath,
@@ -1007,12 +1013,20 @@ export function createWorkflowExecutionController({
             const projectFiles = normalizeFileList(await listFiles());
             assertNotStopped(shouldStop);
 
-            const { task, output } = findDependencyOutput({
-                workflow,
-                definition,
-                dependencyPath,
-                projectFiles: [...projectFiles],
-            });
+            let dependencyTaskDefinition;
+            try {
+                dependencyTaskDefinition = findDependencyOutput({
+                    workflow,
+                    definition,
+                    dependencyPath,
+                    projectFiles: [...projectFiles],
+                });
+            } catch (error) {
+                await notifyDependencyUnavailable(error.message);
+                throw error;
+            }
+
+            const { task, output } = dependencyTaskDefinition;
 
             // Reuse the exact task-specific instruction and source contract
             // already used by the normal workflow, but request only this output.
@@ -1027,12 +1041,21 @@ export function createWorkflowExecutionController({
                 ),
             };
 
-            const { sourceContents, sourcePaths } = await loadTaskSources({
-                workflow,
-                task: dependencyTask,
-                readFile,
-                sourceModes,
-            });
+            let sourceContents;
+            let sourcePaths;
+            try {
+                ({ sourceContents, sourcePaths } = await loadTaskSources({
+                    workflow,
+                    task: dependencyTask,
+                    readFile,
+                    sourceModes,
+                }));
+            } catch (error) {
+                if (/Required source .* is missing or empty/i.test(error.message)) {
+                    await notifyDependencyUnavailable(error.message);
+                }
+                throw error;
+            }
 
             const dependencyPrompt = generateWorkflowPrompt({
                 workflow,
