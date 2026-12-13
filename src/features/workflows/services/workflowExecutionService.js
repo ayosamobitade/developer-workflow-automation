@@ -179,9 +179,9 @@ function inferDependencyTask(dependencyPath, definition, workflow) {
     if (!task || !output) return null;
 
     const groups = match.match;
-    let appRoot = "";
+    let appRoot;
     let modelGroup = "";
-    let modelName = "";
+    let modelName;
 
     if (match.taskId === "create_model") {
         appRoot = groups[1].replace(/\/$/, "");
@@ -345,7 +345,7 @@ async function loadTaskSources({
 
     for (const source of task.sources || []) {
         let content;
-        let path = "";
+        let path;
 
         if (source.type === "project_tree") {
             content = filterProjectTree(
