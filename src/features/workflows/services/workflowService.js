@@ -988,17 +988,22 @@ export function recoverInterruptedWorkflow(workflow) {
     }
 
     if (interruptedTask) {
-        return failWorkflowTask(
+        const recovered = failWorkflowTask(
             workflow,
             interruptedTask.id,
             new Error(
                 "Execution was interrupted before this task completed. Resume or retry to continue from its saved checkpoint."
             )
         );
+        recovered.status = "interrupted";
+        recovered.interruptedAt = new Date().toISOString();
+        recovered.updatedAt = recovered.interruptedAt;
+        return recovered;
     }
 
     const recovered = clone(workflow);
-    recovered.status = "failed";
+    recovered.status = "interrupted";
+    recovered.interruptedAt = new Date().toISOString();
     recovered.error =
         "Execution was interrupted before the next task could be checkpointed. Resume to continue from saved progress.";
     recovered.updatedAt = new Date().toISOString();
