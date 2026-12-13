@@ -41,15 +41,19 @@ function countOccurrences(source, marker) {
  * Internal code fences are preserved.
  */
 export function stripOuterCodeFence(content) {
-  const trimmed = content.trim();
+  if (typeof content !== "string") {
+    throw new TypeError("Output content must be a string.");
+  }
 
-  const match = trimmed.match(
-    /^```(?:[a-zA-Z0-9_+.-]+)?[ \t]*\r?\n([\s\S]*?)\r?\n```$/
+  // Only remove the framing newline around a fenced block. String.trim()
+  // can silently destroy meaningful leading/trailing whitespace in source.
+  const framed = content.replace(/^\\r?\\n/, "").replace(/\\r?\\n$/, "");
+  const match = framed.match(
+    /^\x60\x60\x60(?:[a-zA-Z0-9_+.-]+)?[ \\t]*\\r?\\n([\\s\\S]*?)\\r?\\n\x60\x60\x60[ \\t]*$/
   );
 
-  return match ? match[1] : trimmed;
+  return match ? match[1] : framed;
 }
-
 /**
  * Extracts all expected output files from a ChatGPT response.
  *
