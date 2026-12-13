@@ -557,8 +557,6 @@ export async function runWorkflowBatch({
             onBatchChange
         );
 
-        let processedThisRun = 0;
-
         while (true) {
             if (shouldStop() || control.stopRequested) {
                 batch.status = BATCH_STATUS.STOPPED;
@@ -742,8 +740,6 @@ export async function runWorkflowBatch({
                 model.status = BATCH_MODEL_STATUS.COMPLETED;
                 model.completedAt = new Date().toISOString();
                 model.error = null;
-
-                processedThisRun += 1;
 
                 updateCurrentIndex(batch);
 
