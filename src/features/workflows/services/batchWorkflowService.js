@@ -1406,23 +1406,54 @@ export async function recoverInterruptedBatch(tabId, batchId) {
         );
 
         if (runningModel) {
-            if (runningModel.workflow) {
+            const workflowWasCompleted =
+                runningModel.workflow?.status === "completed";
+
+            if (runningModel.workflow && !workflowWasCompleted) {
                 runningModel.workflow = recoverInterruptedWorkflow(
                     runningModel.workflow
                 );
             }
-            runningModel.status = BATCH_MODEL_STATUS.FAILED;
-            runningModel.error =
-                "Batch execution was interrupted by a browser or computer shutdown. Retry this model to continue from its saved checkpoint.";
+
+            if (workflowWasCompleted) {
+                // The workflow checkpoint was committed before the batch
+                // checkpoint. Preserve it as completed instead of rerunning
+                // a model that already finished successfully.
+                runningModel.status = BATCH_MODEL_STATUS.COMPLETED;
+                runningModel.error = null;
+                runningModel.completedAt = now();
+            } else {
+                runningModel.status = BATCH_MODEL_STATUS.FAILED;
+                runningModel.error =
+                    "Batch execution was interrupted by a browser or computer shutdown. Retry this model to continue from its saved checkpoint.";
+            }
+
             runningModel.updatedAt = now();
         }
 
-        current.status = BATCH_STATUS.FAILED;
         current.pauseRequested = false;
         current.stopRequested = false;
         current.awaitingNext = false;
-        current.error =
-            "Batch execution was interrupted. Retry the failed model to resume.";
+        current.currentIndex = current.models.findIndex(
+            (model) => model.status === BATCH_MODEL_STATUS.PENDING
+        );
+
+        const allModelsFinished = current.models.every(
+            (model) =>
+                model.status === BATCH_MODEL_STATUS.COMPLETED ||
+                model.status === BATCH_MODEL_STATUS.SKIPPED
+        );
+
+        current.status = allModelsFinished
+            ? BATCH_STATUS.COMPLETED
+            : runningModel?.status === BATCH_MODEL_STATUS.FAILED
+                ? BATCH_STATUS.FAILED
+                : BATCH_STATUS.READY;
+
+        current.error = current.status === BATCH_STATUS.FAILED
+            ? "Batch execution was interrupted. Retry the failed model to resume."
+            : null;
+        current.completedAt = allModelsFinished ? now() : null;
         current.updatedAt = now();
 
         return current;
