@@ -1389,7 +1389,7 @@ async function executeWorkflow(initialWorkflow) {
         try {
             let nextWorkflow = workflow;
 
-            if (workflow.status === "failed") {
+            if (["failed", "interrupted"].includes(workflow.status)) {
                 if (!failedTask) {
                     throw new Error(
                         "The workflow is failed, but no failed task was found."
@@ -2226,7 +2226,7 @@ async function executeWorkflow(initialWorkflow) {
                                     : "Start Django Workflow"}
                             </button>
 
-                        ) : workflow.status === "failed" ? (
+                        ) : ["failed", "interrupted"].includes(workflow.status) ? (
 
                             <button
                                 onClick={handleResumeWorkflow}
@@ -2234,7 +2234,7 @@ async function executeWorkflow(initialWorkflow) {
                                 className="col-span-2 flex items-center justify-center gap-2 rounded-lg bg-amber-600 px-3 py-3 text-sm font-semibold text-white hover:bg-amber-700 disabled:opacity-50"
                             >
                                 <RotateCcw size={16} />
-                                Retry Failed Task
+                                {workflow.status === "interrupted" ? "Recover Interrupted Task" : "Retry Failed Task"}
                             </button>
 
                         ) : (
