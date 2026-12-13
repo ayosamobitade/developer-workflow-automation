@@ -832,7 +832,7 @@ test(
 );
 
 test(
-    "generates a missing dependency, verifies the saved file, provides it, and resumes the exact original prompt",
+    "generates an empty dependency file with its normal task instruction, provides it, and resumes the exact original prompt",
     async () => {
         const workflow = createWorkflowInstance({
             definition: MODEL_RECOVERY_WORKFLOW,
@@ -874,6 +874,9 @@ test(
 
         const environment = createExecutionEnvironment({
             workflow,
+            initialFiles: {
+                [dependencyPath]: "",
+            },
             sendPrompt: async (prompt) => {
                 sentPrompts.push(prompt);
                 call += 1;
@@ -881,14 +884,6 @@ test(
                 if (call === 1) return dependencyRequest;
 
                 if (call === 2) {
-                    assert.equal(
-                        prompt,
-                        "The dependency file you requested is not available yet. Please follow the next instruction I will send you."
-                    );
-                    return "Understood. I will follow the next instruction.";
-                }
-
-                if (call === 3) {
                     assert.match(prompt, /DEPENDENCY SUBTASK SCOPE/);
                     assert.match(prompt, new RegExp(dependencyPath.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")));
                     assert.match(prompt, /Only output ID: model/);
@@ -896,14 +891,14 @@ test(
                     return dependencyOutput;
                 }
 
-                if (call === 4) {
+                if (call === 3) {
                     assert.match(prompt, /PROMPTFLOW ADDITIONAL SOURCE FILE/);
                     assert.match(prompt, /class Customer/);
                     assert.doesNotMatch(prompt, /PROMPTFLOW WORKFLOW TASK/);
                     return "Dependency context received.";
                 }
 
-                if (call === 5) return originalOutput;
+                if (call === 4) return originalOutput;
 
                 throw new Error("Unexpected extra ChatGPT request.");
             },
@@ -915,11 +910,14 @@ test(
         });
 
         assert.equal(result.success, true, result.error || "Dependency workflow did not complete.");
-        assert.equal(call, 5);
-        assert.equal(sentPrompts[0], sentPrompts[4]);
-        assert.match(sentPrompts[1], /dependency file you requested is not available yet/i);
-        assert.match(sentPrompts[2], /DEPENDENCY SUBTASK SCOPE/);
-        assert.match(sentPrompts[3], /class Customer/);
+        assert.equal(call, 4);
+        assert.equal(sentPrompts[0], sentPrompts[3]);
+        assert.doesNotMatch(
+            sentPrompts.join("\\n"),
+            /dependency file you requested is not available yet/i
+        );
+        assert.match(sentPrompts[1], /DEPENDENCY SUBTASK SCOPE/);
+        assert.match(sentPrompts[2], /class Customer/);
         assert.equal(environment.files.get(MODEL_PATH), MODEL_CONTENT.trimEnd());
         assert.equal(
             environment.files.get(dependencyPath),
