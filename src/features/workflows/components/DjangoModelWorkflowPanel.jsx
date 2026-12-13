@@ -19,6 +19,7 @@ import {
     createWorkflowInstance,
     getWorkflowProgress,
     retryWorkflowTask,
+    recoverInterruptedWorkflow,
 } from "../services/workflowService.js";
 
 import {
@@ -47,6 +48,7 @@ import {
     skipBatchModel,
     getBatchProgress,
     getWorkflowBatch,
+    recoverInterruptedBatch,
 } from "../services/batchWorkflowService.js";
 
 import {
@@ -499,14 +501,15 @@ export default function DjangoModelWorkflowPanel({
 
                 if (cancelled) return;
 
-                const restoredWorkflow =
+                let restoredWorkflow =
                     savedWorkflow?.workflow ||
                     savedWorkflow ||
                     null;
+                let restoredBatch = savedBatch;
 
-                setBatch(savedBatch);
-                if (savedBatch?.models?.length) {
-                    setSelectedModels(savedBatch.models.map((model) => model.path));
+                setBatch(restoredBatch);
+                if (restoredBatch?.models?.length) {
+                    setSelectedModels(restoredBatch.models.map((model) => model.path));
                 }
 
                 try {
@@ -528,6 +531,31 @@ export default function DjangoModelWorkflowPanel({
                     const hasActiveRun = activeBatchRun || activeSingleRun;
                     setIsRunning(hasActiveRun);
 
+                    // The background coordinator is memory-only. If it has
+                    // restarted while saved state still says RUNNING, recover
+                    // the last persisted task/model checkpoint instead of
+                    // leaving the workflow permanently locked.
+                    if (!hasActiveRun && restoredBatch?.status === BATCH_STATUS.RUNNING) {
+                        restoredBatch = await recoverInterruptedBatch(
+                            activeTabId,
+                            restoredBatch.id
+                        );
+                        setBatch(restoredBatch);
+                    }
+
+                    if (
+                        !hasActiveRun &&
+                        restoredWorkflow?.status === "running" &&
+                        !restoredBatch?.models?.some((model) =>
+                            model.workflow?.id === restoredWorkflow.id
+                        )
+                    ) {
+                        restoredWorkflow = recoverInterruptedWorkflow(
+                            restoredWorkflow
+                        );
+                        await saveWorkflowState(activeTabId, restoredWorkflow);
+                    }
+
                     if (hasActiveRun) {
                         executionContextRef.current = {
                             runType: activeRun.runType,
@@ -548,13 +576,13 @@ export default function DjangoModelWorkflowPanel({
                 }
 
                 const currentBatchModel =
-                    savedBatch?.models?.[
-                        savedBatch.currentIndex
+                    restoredBatch?.models?.[
+                        restoredBatch.currentIndex
                     ];
 
                 const batchWorkflow =
                     currentBatchModel?.workflow ||
-                    savedBatch?.models
+                    restoredBatch?.models
                         ?.slice()
                         .reverse()
                         .find((model) => model.workflow)
@@ -570,15 +598,15 @@ export default function DjangoModelWorkflowPanel({
                     selectedWorkflow?.input?.modelPath || ""
                 );
 
-                if (savedBatch) {
+                if (restoredBatch) {
                     setExecutionMode(
-                        savedBatch.mode === BATCH_MODE.SINGLE
+                        restoredBatch.mode === BATCH_MODE.SINGLE
                             ? "single"
                             : "batch"
                     );
 
                     if (
-                        savedBatch.mode === BATCH_MODE.AUTOMATIC
+                        restoredBatch.mode === BATCH_MODE.AUTOMATIC
                     ) {
                         setBatchMode(BATCH_MODE.AUTOMATIC);
                     } else {
@@ -1393,6 +1421,69 @@ async function executeWorkflow(initialWorkflow) {
 
 
     // ---------------------------------------------------------
+    // REFRESH SAVED WORKFLOW / RECOVERY STATE
+    // ---------------------------------------------------------
+
+    async function handleRefreshWorkflowState() {
+        if (isRunning) return;
+
+        setIsLoading(true);
+        setError("");
+
+        try {
+            const [savedWorkflow, savedBatch] = await Promise.all([
+                getWorkflowState(activeTabId),
+                getWorkflowBatch(activeTabId),
+            ]);
+
+            let refreshedWorkflow = savedWorkflow?.workflow || savedWorkflow || null;
+            let refreshedBatch = savedBatch;
+
+            const status = await browser.runtime.sendMessage({
+                type: "PROMPTFLOW_BACKGROUND_WORKFLOW_STATUS",
+                workflowTabId: activeTabId,
+            });
+
+            if (!status?.run && refreshedBatch?.status === BATCH_STATUS.RUNNING) {
+                refreshedBatch = await recoverInterruptedBatch(
+                    activeTabId,
+                    refreshedBatch.id
+                );
+            }
+
+            if (
+                !status?.run &&
+                refreshedWorkflow?.status === "running" &&
+                !refreshedBatch?.models?.some((model) =>
+                    model.workflow?.id === refreshedWorkflow.id
+                )
+            ) {
+                refreshedWorkflow = recoverInterruptedWorkflow(refreshedWorkflow);
+                await saveWorkflowState(activeTabId, refreshedWorkflow);
+            }
+
+            setBatch(refreshedBatch);
+            const batchModel = refreshedBatch?.models?.[refreshedBatch.currentIndex];
+            const batchWorkflow = batchModel?.workflow ||
+                refreshedBatch?.models?.slice().reverse().find((model) => model.workflow)?.workflow ||
+                null;
+            const selected = batchWorkflow || refreshedWorkflow;
+
+            setWorkflow(selected);
+            if (selected?.input?.modelPath) setModelPath(selected.input.modelPath);
+            setNotice(
+                status?.run
+                    ? "Execution is still active. Saved progress has been refreshed."
+                    : "Saved progress refreshed. Any interrupted task is ready to resume."
+            );
+        } catch (err) {
+            setError(err.message || "Unable to refresh saved workflow state.");
+        } finally {
+            setIsLoading(false);
+        }
+    }
+
+    // ---------------------------------------------------------
     // SINGLE WORKFLOW STOP
     // ---------------------------------------------------------
 
@@ -2097,6 +2188,21 @@ async function executeWorkflow(initialWorkflow) {
 
                         </div>
                     )}
+
+                    <div className="mb-2 grid grid-cols-2 gap-2">
+                        <button
+                            type="button"
+                            onClick={handleRefreshWorkflowState}
+                            disabled={isRunning || isLoading}
+                            className="flex items-center justify-center gap-2 rounded-lg border px-3 py-2 text-xs font-medium hover:bg-slate-50 disabled:opacity-50"
+                        >
+                            <RotateCcw size={14} />
+                            Refresh / Recover
+                        </button>
+                        <span className="self-center text-right text-xs text-slate-500">
+                            Reload saved checkpoints
+                        </span>
+                    </div>
 
                     <div className="grid grid-cols-2 gap-2">
 
