@@ -1126,8 +1126,12 @@ def validate_generated_python(relative_path, content):
             f"incomplete or invalid ({location}). The file was not written."
         ) from error
 
-    normalized_path = relative_path.replace("\\\\", "/")
-    if "/tests/models/" not in f"/{normalized_path}" or not Path(relative_path).name.startswith("test_"):
+    normalized_path = PurePosixPath(relative_path).as_posix()
+    is_model_test = (
+        "/tests/models/" in f"/{normalized_path}"
+        and Path(relative_path).name.startswith("test_")
+    )
+    if not is_model_test:
         return
 
     test_functions = [
