@@ -18,6 +18,7 @@ import {
     markWorkflowOutputWritten,
     completeWorkflowTask,
     failWorkflowTask,
+    recoverInterruptedWorkflow,
     retryWorkflowTask,
     getWorkflowOutput,
     getWorkflowTaskDefinition,
@@ -1065,5 +1066,42 @@ test("preserves successfully written outputs when retrying", () => {
     assert.equal(
         output.content,
         "class Payment: pass"
+    );
+});
+
+test("recovers an interrupted workflow without resetting completed tasks or written outputs", () => {
+    let workflow = createTestWorkflow();
+
+    workflow = startWorkflowTask(
+        workflow,
+        "create_model",
+        DJANGO_MODEL_WORKFLOW
+    );
+
+    const recovered = recoverInterruptedWorkflow(workflow);
+    const interruptedTask = recovered.tasks.find(
+        (task) => task.id === "create_model"
+    );
+
+    assert.equal(recovered.status, "interrupted");
+    assert.equal(interruptedTask.status, WORKFLOW_TASK_STATUS.FAILED);
+    assert.match(interruptedTask.error, /interrupted/i);
+    assert.ok(recovered.interruptedAt);
+    assert.equal(
+        recovered.tasks.filter(
+            (task) => task.status === WORKFLOW_TASK_STATUS.COMPLETED
+        ).length,
+        0
+    );
+
+    const retried = retryWorkflowTask(
+        recovered,
+        "create_model"
+    );
+
+    assert.equal(retried.status, "ready");
+    assert.equal(
+        retried.tasks.find((task) => task.id === "create_model").status,
+        WORKFLOW_TASK_STATUS.READY
     );
 });
