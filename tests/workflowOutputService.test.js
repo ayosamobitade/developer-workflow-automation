@@ -62,6 +62,13 @@ test("continues to remove a language label attached to the opening fence", () =>
   );
 });
 
+test("removes a standalone Python label when the response has no outer fence", () => {
+  assert.equal(
+    stripOuterCodeFence("Python\nfrom datetime import date"),
+    "from datetime import date"
+  );
+});
+
 test("does not remove a legitimate first-line Python identifier", () => {
   const source = "Python\nvalue = 1";
   assert.equal(stripOuterCodeFence(source), source);
