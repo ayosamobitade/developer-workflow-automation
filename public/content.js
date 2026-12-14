@@ -1114,6 +1114,116 @@ function hasCompleteWorkflowOutput(responseText, expectedOutputIds) {
     });
 }
 
+async function waitForRenderedOutputIntegrity({
+    previousSnapshot,
+    streamedResponse,
+    expectedOutputIds,
+    timeout = 15000,
+}) {
+    const integrity = globalThis.PromptFlowResponseIntegrity;
+
+    if (!integrity?.compareWorkflowOutputs) {
+        throw new Error(
+            "PromptFlow's response-integrity validator did not load. No generated files were accepted."
+        );
+    }
+
+    const startedAt = Date.now();
+    const stableFor = 1200;
+    let matchingText = "";
+    let matchingElement = null;
+    let matchingSince = 0;
+
+    while (Date.now() - startedAt < timeout) {
+        const now = Date.now();
+        let candidates = [];
+
+        try {
+            candidates = getAssistantSnapshots();
+        } catch (error) {
+            console.warn(
+                "[PromptFlow] Waiting for a readable rendered response.",
+                error
+            );
+        }
+
+        const previousCandidates = previousSnapshot?.candidates || [
+            {
+                element: previousSnapshot?.element || null,
+                text: previousSnapshot?.text || "",
+            },
+        ];
+
+        const newCandidates = candidates.filter((candidate) =>
+            !previousCandidates.some((previous) =>
+                previous.element === candidate.element &&
+                previous.text === candidate.text
+            )
+        );
+
+        const completeCandidates = newCandidates.filter((candidate) =>
+            hasCompleteWorkflowOutput(candidate.text, expectedOutputIds)
+        );
+
+        const matchingCandidate = completeCandidates.find((candidate) =>
+            integrity.compareWorkflowOutputs(
+                streamedResponse,
+                candidate.text,
+                expectedOutputIds
+            ).valid
+        );
+
+        if (matchingCandidate) {
+            if (
+                matchingCandidate.text !== matchingText ||
+                matchingCandidate.element !== matchingElement
+            ) {
+                matchingText = matchingCandidate.text;
+                matchingElement = matchingCandidate.element;
+                matchingSince = now;
+            }
+
+            if (!isChatGPTGenerating() && now - matchingSince >= stableFor) {
+                return {
+                    verified: true,
+                    renderedResponse: matchingCandidate.text,
+                    duration: now - startedAt,
+                };
+            }
+        } else {
+            matchingText = "";
+            matchingElement = null;
+            matchingSince = 0;
+        }
+
+        await delay(250);
+    }
+
+    const candidates = getAssistantSnapshots();
+    const previousCandidates = previousSnapshot?.candidates || [];
+    const completeCandidates = candidates.filter((candidate) =>
+        !previousCandidates.some((previous) => previous.text === candidate.text) &&
+        hasCompleteWorkflowOutput(candidate.text, expectedOutputIds)
+    );
+
+    if (completeCandidates.length) {
+        const mismatch = integrity.compareWorkflowOutputs(
+            streamedResponse,
+            completeCandidates.at(-1).text,
+            expectedOutputIds
+        );
+
+        throw new Error(
+            "Response integrity check failed. The code captured from ChatGPT's response stream does not match the independently rendered source. PromptFlow refused to write the generated files. " +
+            (mismatch.reason || "")
+        );
+    }
+
+    throw new Error(
+        "PromptFlow could not independently verify the generated source against ChatGPT's rendered response within 15 seconds. No generated files were written."
+    );
+}
+
 function hasCompleteDependencyRequest(responseText) {
     if (typeof responseText !== "string" || !responseText.trim()) return false;
 
@@ -1490,6 +1600,7 @@ async function handlePromptMessage(message) {
 
             let responseCapture = null;
             let promptWasSent = false;
+            let integrityCheckFailed = false;
 
             try {
                 const sent = await insertAndSendPrompt(prompt, true);
@@ -1498,6 +1609,28 @@ async function handlePromptMessage(message) {
 
                 const streamedResponse = await responseCapture.promise;
                 if (hasCompleteWorkflowResponse(streamedResponse.text, expectedOutputIds, prompt)) {
+                    if (expectedOutputIds.length > 0 && hasCompleteWorkflowOutput(streamedResponse.text, expectedOutputIds)) {
+                        try {
+                            const integrityResult = await waitForRenderedOutputIntegrity({
+                                previousSnapshot,
+                                streamedResponse: streamedResponse.text,
+                                expectedOutputIds,
+                            });
+
+                            streamedResponse.integrityVerified = true;
+                            streamedResponse.integrityVerifiedAt = new Date().toISOString();
+
+                            console.info("[PromptFlow] Streamed source matched ChatGPT's independently rendered source.", {
+                                attempt,
+                                outputIds: expectedOutputIds,
+                                verificationDuration: integrityResult.duration,
+                            });
+                        } catch (integrityError) {
+                            integrityCheckFailed = true;
+                            throw integrityError;
+                        }
+                    }
+
                     console.info("[PromptFlow] Captured complete source directly from ChatGPT's response stream.", {
                         attempt,
                         length: streamedResponse.text.length,
@@ -1517,6 +1650,10 @@ async function handlePromptMessage(message) {
                 if (responseCapture) {
                     responseCapture.cancel("PromptFlow finished response capture.");
                 }
+            }
+
+            if (integrityCheckFailed) {
+                throw lastError || new Error("Response integrity verification failed.");
             }
 
             if (!promptWasSent) {

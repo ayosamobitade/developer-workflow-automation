@@ -46,6 +46,7 @@
         "https://chat.openai.com/*"
       ],
       "js": [
+        "response-integrity.js",
         "content.js"
       ],
       "run_at": "document_idle"
