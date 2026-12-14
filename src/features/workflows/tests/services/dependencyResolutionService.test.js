@@ -46,5 +46,7 @@ test("builds dependency context as a separate message without embedding the orig
     assert.match(context, /PROMPTFLOW ADDITIONAL SOURCE FILE/);
     assert.match(context, /class User: pass/);
     assert.match(context, /follow that next instruction/i);
+    assert.match(context, /<<<PROMPTFLOW_DEPENDENCY_CONTEXT_ACK>>>/);
+    assert.match(context, /acknowledge that you received the complete source/i);
     assert.doesNotMatch(context, /Create a selector/);
 });
