@@ -4,7 +4,9 @@
     const BRIDGE_SOURCE = "PROMPTFLOW_MAIN_WORLD";
     const CONTENT_SOURCE = "PROMPTFLOW_CONTENT";
 
-    const CONVERSATION_PATH = "/backend-api/f/conversation";
+    // ChatGPT's internal conversation endpoint changes over time. Do not
+    // bind capture to one guessed pathname: while armed, identify the actual
+    // response by its SSE content type and let the stream parser validate it.
 
     if (window.__PROMPTFLOW_STREAM_OBSERVER__) {
         return;
@@ -26,38 +28,41 @@
         );
     }
 
-    function isConversationRequest(input) {
+    function getRequestDetails(input) {
         try {
-            let requestUrl = null;
-
-            if (typeof input === "string") {
-                requestUrl = input;
-            } else if (
-                input instanceof URL ||
-                input instanceof Request
-            ) {
-                requestUrl = input.href || input.url;
-            } else if (input && typeof input === "object") {
-                requestUrl = input.url || input.href;
+            if (typeof input === "string" || input instanceof URL) {
+                const url = new URL(String(input), location.href);
+                return {
+                    url: url.href,
+                    sameOrigin: url.origin === location.origin,
+                    method: "GET",
+                };
             }
 
-            if (!requestUrl) {
-                return false;
+            if (input instanceof Request) {
+                const url = new URL(input.url, location.href);
+                return {
+                    url: url.href,
+                    sameOrigin: url.origin === location.origin,
+                    method: input.method || "GET",
+                };
             }
 
-            const url = new URL(requestUrl, location.href);
+            if (input && typeof input === "object") {
+                const rawUrl = input.url || input.href;
+                if (!rawUrl) return null;
+                const url = new URL(rawUrl, location.href);
+                return {
+                    url: url.href,
+                    sameOrigin: url.origin === location.origin,
+                    method: input.method || "GET",
+                };
+            }
 
-            return (
-                url.origin === location.origin &&
-                url.pathname === CONVERSATION_PATH
-            );
+            return null;
         } catch (error) {
-            console.warn(
-                "[PromptFlow] Could not inspect fetch request URL.",
-                error
-            );
-
-            return false;
+            console.warn("[PromptFlow] Could not inspect fetch request.", error);
+            return null;
         }
     }
 
@@ -464,57 +469,52 @@
     const originalFetch = window.fetch;
 
     window.fetch = async function (...args) {
-        const isConversation = isConversationRequest(args[0]);
-
-        const captureId = isConversation
-            ? armedCaptureId
-            : null;
-
-        if (isConversation) {
-            console.info(
-                "[PromptFlow] Conversation fetch detected.",
-                {
-                    armed: Boolean(armedCaptureId),
-                    captureId: captureId || null,
-                }
-            );
-        }
+        const request = getRequestDetails(args[0]);
+        const captureId = request?.sameOrigin ? armedCaptureId : null;
 
         let response;
 
         try {
-            response = await Reflect.apply(
-                originalFetch,
-                this,
-                args
-            );
+            response = await Reflect.apply(originalFetch, this, args);
         } catch (error) {
+            // An unrelated request can fail while PromptFlow is armed. Do not
+            // fail the capture until a candidate response has been identified.
             if (captureId) {
-                sendToContent("ERROR", captureId, {
-                    error:
-                        error.message ||
-                        "ChatGPT's conversation request failed.",
+                console.debug("[PromptFlow] Fetch failed while observing response.", {
+                    url: request.url,
+                    method: request.method,
+                    error: error?.message || String(error),
                 });
             }
-
             throw error;
         }
 
         if (captureId) {
-            armedCaptureId = null;
-
-            console.info(
-                "[PromptFlow] Starting response capture.",
-                { captureId }
-            );
-
-            captureResponse(response, captureId).catch((error) => {
-                sendToContent("ERROR", captureId, {
-                    error:
-                        error.message ||
-                        "Unexpected response capture failure.",
-                });
+            const contentType = response.headers.get("content-type") || "";
+            console.debug("[PromptFlow] Observed same-origin fetch while armed.", {
+                url: request.url,
+                method: request.method,
+                status: response.status,
+                contentType,
             });
+
+            if (contentType.toLowerCase().includes("text/event-stream")) {
+                // Claim the first same-origin SSE response after the prompt is
+                // sent. The SSE parser below verifies that it is an assistant
+                // response before returning it to the extension.
+                armedCaptureId = null;
+
+                console.info("[PromptFlow] SSE response detected; capturing.", {
+                    url: request.url,
+                    captureId,
+                });
+
+                captureResponse(response, captureId).catch((error) => {
+                    sendToContent("ERROR", captureId, {
+                        error: error.message || "Unexpected response capture failure.",
+                    });
+                });
+            }
         }
 
         return response;
