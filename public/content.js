@@ -875,66 +875,17 @@ function isChatGPTGenerating() {
 }
 
 /*
- * RESPONSE RECOVERY
+ * AUTHORITATIVE NETWORK RESPONSE CAPTURE
  *
- * If the network stream reports an error, inspect the rendered answer
- * before resending the original prompt.
+ * Generated source is accepted only from Firefox's network-level response
+ * capture. The rendered DOM is never used as a source or recovery mechanism.
  */
-// Maximum time allowed for ChatGPT to finish one response.
 const RESPONSE_TIMEOUT_MS = 10 * 60 * 1000;
-const RESPONSE_RECOVERY_STABILITY_MS = 4000;
-const RESPONSE_RECOVERY_START_TIMEOUT_MS = 60000;
-const MAX_RESPONSE_ATTEMPTS = 3;
 
 function getExpectedOutputIds(prompt) {
     if (typeof prompt !== "string") return [];
     const matches = prompt.matchAll(/<<<PROMPTFLOW_OUTPUT_START:([^>\r\n]+)>>>/g);
     return [...new Set(Array.from(matches, (match) => match[1].trim()).filter(Boolean))];
-}
-
-function getAssistantMessages() {
-    const messages = Array.from(
-        document.querySelectorAll('[data-message-author-role="assistant"]')
-    ).filter(isVisible);
-    if (messages.length) return messages;
-
-    return Array.from(document.querySelectorAll("main h4"))
-        .filter((heading) => heading.innerText?.trim() === "ChatGPT said:")
-        .map((heading) => heading.parentElement)
-        .filter(Boolean)
-        .filter(isVisible);
-}
-
-function getAssistantMessageText(element) {
-    if (!element) return "";
-    const clone = element.cloneNode(true);
-    const originalSurfaces = Array.from(element.querySelectorAll('[class*="CodeSurface"]'));
-    const clonedSurfaces = Array.from(clone.querySelectorAll('[class*="CodeSurface"]'));
-
-    for (let index = 0; index < clonedSurfaces.length; index += 1) {
-        const originalContent = originalSurfaces[index]?.querySelector(".cm-content");
-        const clonedSurface = clonedSurfaces[index];
-        if (!originalContent || !clonedSurface) continue;
-
-        const editorView = originalContent.cmView?.view;
-        if (editorView?.state?.doc) {
-            const pre = document.createElement("pre");
-            pre.textContent = editorView.state.doc.toString();
-            clonedSurface.replaceWith(pre);
-        }
-    }
-
-    return (clone.innerText || clone.textContent || "").trim();
-}
-
-function getAssistantSnapshot() {
-    const messages = getAssistantMessages();
-    const element = messages.at(-1) || null;
-    return {
-        element,
-        count: messages.length,
-        text: getAssistantMessageText(element),
-    };
 }
 
 function hasCompleteWorkflowOutput(responseText, expectedOutputIds) {
@@ -951,16 +902,8 @@ function hasCompleteWorkflowOutput(responseText, expectedOutputIds) {
 
         const startPosition = responseText.indexOf(startMarker);
         const endPosition = responseText.indexOf(endMarker);
-
-        if (endPosition <= startPosition + startMarker.length) {
-            return false;
-        }
-
-        return Boolean(
-            responseText
-                .slice(startPosition + startMarker.length, endPosition)
-                .trim()
-        );
+        return endPosition > startPosition + startMarker.length &&
+            Boolean(responseText.slice(startPosition + startMarker.length, endPosition).trim());
     });
 }
 
@@ -969,13 +912,10 @@ function hasCompleteDependencyRequest(responseText) {
 
     const startMarker = "<<<PROMPTFLOW_DEPENDENCY_REQUEST_START>>>";
     const endMarker = "<<<PROMPTFLOW_DEPENDENCY_REQUEST_END>>>";
-
     if (
         responseText.split(startMarker).length - 1 !== 1 ||
         responseText.split(endMarker).length - 1 !== 1
-    ) {
-        return false;
-    }
+    ) return false;
 
     const start = responseText.indexOf(startMarker) + startMarker.length;
     const end = responseText.indexOf(endMarker, start);
@@ -988,13 +928,10 @@ function hasCompleteDependencyRequest(responseText) {
         return false;
     }
 
-    if (typeof request?.path !== "string" || !request.path.trim()) {
-        return false;
-    }
+    if (typeof request?.path !== "string" || !request.path.trim()) return false;
 
     const path = request.path.trim().replace(/\\/g, "/");
     const segments = path.split("/");
-
     return Boolean(
         !path.startsWith("/") &&
         !/^[A-Za-z]:/.test(path) &&
@@ -1004,17 +941,10 @@ function hasCompleteDependencyRequest(responseText) {
 }
 
 function hasCompleteWorkflowResponse(responseText, expectedOutputIds) {
-    // A dependency request is a complete control-flow response, not a
-    // malformed implementation. Return it immediately so the dependency
-    // resolver can fetch/generate the file before the original prompt resumes.
     return (
         hasCompleteDependencyRequest(responseText) ||
         hasCompleteWorkflowOutput(responseText, expectedOutputIds)
     );
-}
-
-function delay(milliseconds) {
-    return new Promise((resolve) => setTimeout(resolve, milliseconds));
 }
 
 function createResponseCapture({ responseTimeout = RESPONSE_TIMEOUT_MS } = {}) {
@@ -1022,25 +952,16 @@ function createResponseCapture({ responseTimeout = RESPONSE_TIMEOUT_MS } = {}) {
     let settled = false;
     let resolveResponse;
     let rejectResponse;
-    let resolveReady;
-    let rejectReady;
+    let responseTimer = null;
 
     const promise = new Promise((resolve, reject) => {
         resolveResponse = resolve;
         rejectResponse = reject;
     });
-    const ready = new Promise((resolve, reject) => {
-        resolveReady = resolve;
-        rejectReady = reject;
-    });
-
-    let responseTimer = null;
-    let readyTimer = null;
 
     function cleanup() {
-        window.removeEventListener("message", handleBridgeMessage);
+        browser.runtime.onMessage.removeListener(handleRuntimeMessage);
         if (responseTimer) clearTimeout(responseTimer);
-        if (readyTimer) clearTimeout(readyTimer);
     }
 
     function finish(error, response) {
@@ -1051,130 +972,58 @@ function createResponseCapture({ responseTimeout = RESPONSE_TIMEOUT_MS } = {}) {
         else resolveResponse(response);
     }
 
-    function handleBridgeMessage(event) {
-        if (event.source !== window || event.origin !== location.origin) return;
-        const message = event.data;
-
-        if (
-            message?.source !== "PROMPTFLOW_MAIN_WORLD" ||
-            message.captureId !== captureId
-        ) return;
-
-        if (message.type === "ARMED") {
-            if (readyTimer) clearTimeout(readyTimer);
-            resolveReady(true);
-            return;
+    function handleRuntimeMessage(message, sender) {
+        if (sender?.id !== browser.runtime.id || message?.captureId !== captureId) {
+            return undefined;
         }
 
-        if (message.type === "COMPLETE") {
+        if (message.type === "PROMPTFLOW_STREAM_CAPTURE_COMPLETE") {
             if (!message.response || typeof message.response.text !== "string") {
-                finish(new Error("ChatGPT's response stream returned an invalid capture."));
-                return;
+                finish(new Error("Firefox returned an invalid ChatGPT network capture."));
+                return undefined;
             }
             finish(null, message.response);
-            return;
+        } else if (message.type === "PROMPTFLOW_STREAM_CAPTURE_ERROR") {
+            const detail = message.diagnostics
+                ? " Diagnostics: " + JSON.stringify(message.diagnostics)
+                : "";
+            finish(new Error((message.error || "ChatGPT network response capture failed.") + detail));
         }
 
-        if (message.type === "ERROR") {
-            finish(new Error(message.error || "ChatGPT response stream capture failed."));
-        }
+        return undefined;
     }
 
-    window.addEventListener("message", handleBridgeMessage);
-    readyTimer = setTimeout(() => {
-        const error = new Error(
-            "PromptFlow could not arm ChatGPT's response-stream observer. Reload the ChatGPT tab and try again."
-        );
-        rejectReady(error);
-        finish(error);
-    }, 5000);
-
-    window.postMessage({
-        source: "PROMPTFLOW_CONTENT",
-        type: "ARM",
-        captureId,
-    }, location.origin);
+    browser.runtime.onMessage.addListener(handleRuntimeMessage);
 
     responseTimer = setTimeout(() => {
-        finish(new Error("Timed out while capturing ChatGPT's response stream."));
+        finish(new Error("Timed out waiting for ChatGPT's network response stream to complete."));
     }, responseTimeout);
+
+    const ready = browser.runtime.sendMessage({
+        type: "PROMPTFLOW_STREAM_CAPTURE_ARM",
+        captureId,
+    }).then((result) => {
+        if (!result?.success) {
+            throw new Error(result?.error || "Firefox could not arm network response capture.");
+        }
+        return true;
+    }).catch((error) => {
+        finish(error);
+        throw error;
+    });
 
     return {
         captureId,
         ready,
         promise,
         cancel(reason = "Response capture cancelled.") {
-            window.postMessage({
-                source: "PROMPTFLOW_CONTENT",
-                type: "CANCEL",
+            void browser.runtime.sendMessage({
+                type: "PROMPTFLOW_STREAM_CAPTURE_CANCEL",
                 captureId,
-            }, location.origin);
+            }).catch(() => {});
             finish(new Error(reason));
         },
     };
-}
-
-async function waitForAssistantResponseRecovery({
-    previousSnapshot,
-    expectedOutputIds,
-    timeout = RESPONSE_TIMEOUT_MS,
-}) {
-    const startedAt = Date.now();
-    let responseStarted = false;
-    let lastResponseText = "";
-    let lastChangeAt = 0;
-
-    while (Date.now() - startedAt < timeout) {
-        const now = Date.now();
-        const generating = isChatGPTGenerating();
-        let snapshot = null;
-
-        try {
-            snapshot = getAssistantSnapshot();
-        } catch (error) {
-            console.warn("[PromptFlow] Waiting for rendered response to become readable.", error);
-        }
-
-        if (snapshot?.text) {
-            const isNewResponse =
-                snapshot.element !== previousSnapshot?.element ||
-                snapshot.count > (previousSnapshot?.count || 0) ||
-                (
-                    snapshot.element === previousSnapshot?.element &&
-                    snapshot.text !== previousSnapshot?.text
-                );
-
-            if (isNewResponse) {
-                if (!responseStarted || snapshot.text !== lastResponseText) {
-                    responseStarted = true;
-                    lastResponseText = snapshot.text;
-                    lastChangeAt = now;
-                }
-
-                if (generating) {
-                    lastChangeAt = now;
-                } else if (now - lastChangeAt >= RESPONSE_RECOVERY_STABILITY_MS) {
-                    return {
-                        text: snapshot.text,
-                        completedAt: now,
-                        duration: now - startedAt,
-                        source: "chatgpt_dom_recovery",
-                        complete: hasCompleteWorkflowResponse(snapshot.text, expectedOutputIds),
-                    };
-                }
-            }
-        }
-
-        if (
-            !responseStarted &&
-            !generating &&
-            now - startedAt >= RESPONSE_RECOVERY_START_TIMEOUT_MS
-        ) return null;
-
-        await delay(250);
-    }
-
-    return null;
 }
 
 async function insertAndSendPrompt(prompt, shouldCapture = false) {
@@ -1253,100 +1102,39 @@ async function handlePromptMessage(message) {
         }
 
         const expectedOutputIds = getExpectedOutputIds(prompt);
-        let lastError = null;
+        const sent = await insertAndSendPrompt(prompt, true);
+        const responseCapture = sent.responseCapture;
 
-        for (let attempt = 1; attempt <= MAX_RESPONSE_ATTEMPTS; attempt += 1) {
-            if (isChatGPTGenerating()) {
-                throw new Error("ChatGPT is already generating a response. PromptFlow will not submit a duplicate prompt.");
-            }
-
-            let previousSnapshot;
-            try {
-                previousSnapshot = getAssistantSnapshot();
-            } catch {
-                previousSnapshot = { element: null, count: 0, text: "" };
-            }
-
-            let responseCapture = null;
-            let promptWasSent = false;
-
-            try {
-                const sent = await insertAndSendPrompt(prompt, true);
-                responseCapture = sent.responseCapture;
-                promptWasSent = sent.sent;
-
-                const streamedResponse = await responseCapture.promise;
-                if (hasCompleteWorkflowResponse(streamedResponse.text, expectedOutputIds)) {
-                    console.info("[PromptFlow] Captured complete source directly from ChatGPT's response stream.", {
-                        attempt,
-                        length: streamedResponse.text.length,
-                        duration: streamedResponse.duration,
-                    });
-                    return {
-                        success: true,
-                        message: "ChatGPT completed its response.",
-                        response: streamedResponse,
-                    };
-                }
-
-                lastError = new Error("ChatGPT's completed response stream was missing one or more required output blocks.");
-            } catch (error) {
-                lastError = error;
-            } finally {
-                if (responseCapture) {
-                    responseCapture.cancel("PromptFlow finished response capture.");
-                }
-            }
-
-            if (!promptWasSent) {
-                throw lastError || new Error("PromptFlow could not send the prompt.");
-            }
-
-            console.warn("[PromptFlow] Stream capture was incomplete. Checking the rendered response before retrying.", {
-                attempt,
-                error: lastError?.message || "Unknown response capture error.",
-            });
-
-            const recoveredResponse = await waitForAssistantResponseRecovery({
-                previousSnapshot,
-                expectedOutputIds,
-                timeout: RESPONSE_TIMEOUT_MS,
-            });
-
-            if (recoveredResponse?.complete) {
-                console.info("[PromptFlow] Recovered a complete response from ChatGPT's rendered conversation.", {
-                    attempt,
-                    length: recoveredResponse.text.length,
-                });
-                return {
-                    success: true,
-                    message: "ChatGPT response recovered from the conversation.",
-                    response: recoveredResponse,
-                };
-            }
-
-            if (isChatGPTGenerating()) {
-                throw new Error("ChatGPT is still generating. PromptFlow stopped rather than resubmitting the instruction.");
-            }
-
-            if (recoveredResponse) {
-                lastError = new Error("ChatGPT finished responding, but the rendered answer is missing required output markers.");
-            }
-
-            if (attempt < MAX_RESPONSE_ATTEMPTS) {
-                console.warn("[PromptFlow] The completed response was incomplete. Retrying the original prompt.", {
-                    nextAttempt: attempt + 1,
-                    maxAttempts: MAX_RESPONSE_ATTEMPTS,
-                });
-                await delay(1000 * attempt);
-            }
+        let streamedResponse;
+        try {
+            streamedResponse = await responseCapture.promise;
+        } catch (error) {
+            throw new Error(
+                "PromptFlow stopped because it could not capture the authoritative ChatGPT network response. " +
+                "No DOM fallback was used and the prompt was not automatically resubmitted. " +
+                (error?.message || String(error))
+            );
         }
 
-        throw new Error(
-            "PromptFlow could not capture a complete ChatGPT response after " +
-            MAX_RESPONSE_ATTEMPTS + " attempts. " +
-            (lastError?.message || "")
-        );
+        if (!hasCompleteWorkflowResponse(streamedResponse.text, expectedOutputIds)) {
+            throw new Error(
+                "ChatGPT's network stream completed, but the response did not contain every required output block. " +
+                "PromptFlow did not use rendered-page content or write any generated file."
+            );
+        }
+
+        console.info("[PromptFlow] Accepted complete response from Firefox's network stream.", {
+            captureId: responseCapture.captureId,
+            length: streamedResponse.text.length,
+            duration: streamedResponse.duration,
+            diagnostics: streamedResponse.diagnostics,
+        });
+
+        return {
+            success: true,
+            message: "ChatGPT completed its response.",
+            response: streamedResponse,
+        };
     } catch (error) {
         console.error("[PromptFlow] Prompt processing error:", error);
         return {
