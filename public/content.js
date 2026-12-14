@@ -1294,16 +1294,27 @@ async function handlePromptMessage(message) {
                 responseCapture = sent.responseCapture;
                 promptWasSent = sent.sent;
 
-                // The stream is a lifecycle signal only. Its reconstructed
-                // text is deliberately NOT used as file content because
-                // ChatGPT's internal delta/patch format can change or omit
-                // pieces of the rendered answer.
+                // The ChatGPT SSE response is the sole source of generated
+                // file content. Never replace it with rendered DOM text.
                 const streamedResponse = await responseCapture.promise;
-                console.info("[PromptFlow] ChatGPT stream completed; reading the rendered assistant response.", {
+                console.info("[PromptFlow] ChatGPT SSE response captured.", {
                     attempt,
                     streamTextLength: streamedResponse.text?.length || 0,
                     duration: streamedResponse.duration,
+                    diagnostics: streamedResponse.diagnostics,
                 });
+
+                if (!hasCompleteWorkflowResponse(streamedResponse.text, expectedOutputIds)) {
+                    throw new Error(
+                        "ChatGPT's SSE stream completed, but PromptFlow could not reconstruct all required output markers. No DOM fallback or file write was attempted. Inspect the SSE diagnostics to identify the missing event or patch format."
+                    );
+                }
+
+                return {
+                    success: true,
+                    message: "ChatGPT completed its response.",
+                    response: streamedResponse,
+                };
             } catch (error) {
                 lastError = error;
             } finally {
@@ -1316,45 +1327,10 @@ async function handlePromptMessage(message) {
                 throw lastError || new Error("PromptFlow could not send the prompt.");
             }
 
-            console.info("[PromptFlow] Checking ChatGPT's completed rendered response. The SSE body is not used as file content.", {
-                attempt,
-                streamSignal: lastError ? "unavailable" : "completed",
-                streamError: lastError?.message || null,
-            });
-
-            const recoveredResponse = await waitForAssistantResponseRecovery({
-                previousSnapshot,
-                expectedOutputIds,
-                timeout: RESPONSE_TIMEOUT_MS,
-            });
-
-            if (recoveredResponse?.complete) {
-                console.info("[PromptFlow] Recovered a complete response from ChatGPT's rendered conversation.", {
-                    attempt,
-                    length: recoveredResponse.text.length,
-                });
-                return {
-                    success: true,
-                    message: "ChatGPT response recovered from the conversation.",
-                    response: recoveredResponse,
-                };
-            }
-
-            if (isChatGPTGenerating()) {
-                throw new Error("ChatGPT is still generating. PromptFlow stopped rather than resubmitting the instruction.");
-            }
-
-            if (recoveredResponse) {
-                lastError = new Error("ChatGPT finished responding, but the rendered answer is missing required output markers.");
-            }
-
-            if (attempt < MAX_RESPONSE_ATTEMPTS) {
-                console.warn("[PromptFlow] The completed response was incomplete. Retrying the original prompt.", {
-                    nextAttempt: attempt + 1,
-                    maxAttempts: MAX_RESPONSE_ATTEMPTS,
-                });
-                await delay(1000 * attempt);
-            }
+            // Do not retry or read the DOM after a prompt has been sent.
+            // A second submission could duplicate a long-running generation,
+            // and DOM text is not an authoritative source for file contents.
+            throw lastError || new Error("ChatGPT's SSE response could not be captured.");
         }
 
         throw new Error(
