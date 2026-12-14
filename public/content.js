@@ -907,23 +907,42 @@ function getAssistantMessages() {
 
 function getAssistantMessageText(element) {
     if (!element) return "";
+
+    // Work on a clone so reading the response never changes ChatGPT's UI.
     const clone = element.cloneNode(true);
-    const originalSurfaces = Array.from(element.querySelectorAll('[class*="CodeSurface"]'));
-    const clonedSurfaces = Array.from(clone.querySelectorAll('[class*="CodeSurface"]'));
+    const originalSurfaces = Array.from(
+        element.querySelectorAll('[class*="CodeSurface"]')
+    );
+    const clonedSurfaces = Array.from(
+        clone.querySelectorAll('[class*="CodeSurface"]')
+    );
 
-    for (let index = 0; index < clonedSurfaces.length; index += 1) {
-        const originalContent = originalSurfaces[index]?.querySelector(".cm-content");
-        const clonedSurface = clonedSurfaces[index];
-        if (!originalContent || !clonedSurface) continue;
-
-        const editorView = originalContent.cmView?.view;
-        if (editorView?.state?.doc) {
-            const pre = document.createElement("pre");
-            pre.textContent = editorView.state.doc.toString();
-            clonedSurface.replaceWith(pre);
-        }
+    if (originalSurfaces.length !== clonedSurfaces.length) {
+        throw new Error("ChatGPT's code blocks changed while the response was being read.");
     }
 
+    for (let index = 0; index < originalSurfaces.length; index += 1) {
+        const originalSurface = originalSurfaces[index];
+        const clonedSurface = clonedSurfaces[index];
+        const originalContent = originalSurface.querySelector(".cm-content");
+        const editorView = originalContent?.cmView?.view;
+
+        // CodeMirror may virtualize long files. Reading the visible DOM text
+        // in that case can silently omit lines, so never accept that fallback.
+        if (!editorView?.state?.doc) {
+            throw new Error(
+                "ChatGPT displayed a code editor whose complete source could not be accessed. PromptFlow refused to capture a potentially incomplete file."
+            );
+        }
+
+        const sourceCode = editorView.state.doc.toString();
+        const pre = document.createElement("pre");
+        pre.textContent = sourceCode;
+        clonedSurface.replaceWith(pre);
+    }
+
+    // innerText retains rendered paragraph boundaries; replacing each code
+    // editor with a pre element preserves the editor's exact source newlines.
     return (clone.innerText || clone.textContent || "").trim();
 }
 
@@ -1158,7 +1177,7 @@ async function waitForAssistantResponseRecovery({
                         text: snapshot.text,
                         completedAt: now,
                         duration: now - startedAt,
-                        source: "chatgpt_dom_recovery",
+                        source: "chatgpt_rendered_dom",
                         complete: hasCompleteWorkflowResponse(snapshot.text, expectedOutputIds),
                     };
                 }
@@ -1275,37 +1294,16 @@ async function handlePromptMessage(message) {
                 responseCapture = sent.responseCapture;
                 promptWasSent = sent.sent;
 
+                // The stream is a lifecycle signal only. Its reconstructed
+                // text is deliberately NOT used as file content because
+                // ChatGPT's internal delta/patch format can change or omit
+                // pieces of the rendered answer.
                 const streamedResponse = await responseCapture.promise;
-                if (hasCompleteWorkflowResponse(streamedResponse.text, expectedOutputIds)) {
-                    console.info("[PromptFlow] Captured complete source directly from ChatGPT's response stream.", {
-                        attempt,
-                        length: streamedResponse.text.length,
-                        duration: streamedResponse.duration,
-                    });
-                    return {
-                        success: true,
-                        message: "ChatGPT completed its response.",
-                        response: streamedResponse,
-                    };
-                }
-
-                const markerDiagnostics = expectedOutputIds.map((outputId) => {
-                    const startMarker = "<<<PROMPTFLOW_OUTPUT_START:" + outputId + ">>>";
-                    const endMarker = "<<<PROMPTFLOW_OUTPUT_END:" + outputId + ">>>";
-                    return {
-                        outputId,
-                        startCount: streamedResponse.text.split(startMarker).length - 1,
-                        endCount: streamedResponse.text.split(endMarker).length - 1,
-                    };
+                console.info("[PromptFlow] ChatGPT stream completed; reading the rendered assistant response.", {
+                    attempt,
+                    streamTextLength: streamedResponse.text?.length || 0,
+                    duration: streamedResponse.duration,
                 });
-                console.warn("[PromptFlow] Stream response marker diagnostics.", {
-                    length: streamedResponse.text.length,
-                    expectedOutputIds,
-                    markers: markerDiagnostics,
-                    startsWithMarker: streamedResponse.text.trimStart().startsWith("<<<PROMPTFLOW_OUTPUT_START:"),
-                    endsWithMarker: streamedResponse.text.trimEnd().endsWith(">>>"),
-                });
-                lastError = new Error("ChatGPT's completed response stream was missing one or more required output blocks.");
             } catch (error) {
                 lastError = error;
             } finally {
@@ -1318,9 +1316,10 @@ async function handlePromptMessage(message) {
                 throw lastError || new Error("PromptFlow could not send the prompt.");
             }
 
-            console.warn("[PromptFlow] Stream capture was incomplete. Checking the rendered response before retrying.", {
+            console.info("[PromptFlow] Checking ChatGPT's completed rendered response. The SSE body is not used as file content.", {
                 attempt,
-                error: lastError?.message || "Unknown response capture error.",
+                streamSignal: lastError ? "unavailable" : "completed",
+                streamError: lastError?.message || null,
             });
 
             const recoveredResponse = await waitForAssistantResponseRecovery({
