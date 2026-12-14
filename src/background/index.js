@@ -1,10 +1,13 @@
 import { createWorkflowExecutionController } from "../features/workflows/services/workflowExecutionService";
+import { installChatGPTResponseCapture } from "./services/chatgptResponseCapture.js";
 import { DJANGO_MODEL_WORKFLOW } from "../features/workflows/definitions/django-model-workflow";
 import {
     startWorkflowBatch,
     pauseWorkflowBatch,
     stopWorkflowBatch,
 } from "../features/workflows/services/batchWorkflowService";
+
+installChatGPTResponseCapture();
 
 const NATIVE_HOST = "com.samworld.promptflow";
 const NATIVE_MESSAGE_TYPE = "PROMPTFLOW_NATIVE";
