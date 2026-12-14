@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 
-import { createChatGPTResponseParser } from "../../background/services/chatgptResponseStreamParser.js";
+import { createChatGPTResponseParser } from "../../../../background/services/chatgptResponseStreamParser.js";
 
 function event(data, name = "delta") {
     return "event: " + name + "\ndata: " + JSON.stringify(data) + "\n\n";
