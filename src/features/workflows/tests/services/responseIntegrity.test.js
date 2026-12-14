@@ -22,8 +22,8 @@ function responseFor(content, outputId = "model") {
 
 test("accepts matching stream and rendered source when the stream contains a code fence", () => {
     const source = "class Example:\n    value = 1";
-    const streamed = responseFor("\n" + fence + "python\n" + source + fence + "\n");
-    const rendered = responseFor("\n" + source + "\n");
+    const streamed = responseFor(fence + "python\n" + source + "\n" + fence);
+    const rendered = responseFor(source);
     const result = integrity.compareWorkflowOutputs(streamed, rendered, ["model"]);
     assert.equal(result.valid, true);
     assert.deepEqual(Array.from(result.verifiedOutputIds), ["model"]);
@@ -60,8 +60,8 @@ test("compares every requested output independently", () => {
 test("preserves meaningful indentation and internal blank lines", () => {
     const source = "class Example:\n    first = 1\n\n    second = 2";
     const result = integrity.compareWorkflowOutputs(
-        responseFor("\n" + fence + "python\n" + source + fence + "\n"),
-        responseFor("\n" + source + "\n"),
+        responseFor(fence + "python\n" + source + "\n" + fence),
+        responseFor(source),
         ["model"]
     );
     assert.equal(result.valid, true);
