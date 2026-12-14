@@ -45,12 +45,12 @@ test("extracts fenced output without changing its source bytes", () => {
 });
 
 test("extracts unfenced output while excluding only marker separator newlines", () => {
-    const source = "\\nclass Example:\\n    value = 1\\n\\n";
+    const source = "\nclass Example:\n    value = 1\n\n";
     const response = [
         "<<<PROMPTFLOW_OUTPUT_START:model>>>",
         source,
         "<<<PROMPTFLOW_OUTPUT_END:model>>>",
-    ].join("\\n");
+    ].join("\n");
 
     const result = extractWorkflowOutputs({
         response,
