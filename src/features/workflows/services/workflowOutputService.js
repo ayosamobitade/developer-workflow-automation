@@ -41,13 +41,17 @@ function countOccurrences(source, marker) {
  * Internal code fences are preserved.
  */
 export function stripOuterCodeFence(content) {
-  const trimmed = content.trim();
+  if (typeof content !== "string") {
+    throw new TypeError("Output content must be a string.");
+  }
 
-  const match = trimmed.match(
-    /^```(?:[a-zA-Z0-9_+.-]+)?[ \t]*\r?\n([\s\S]*?)\r?\n```$/
+  // The protocol places both fences inside the output markers.
+  // Remove only that wrapper; never trim the source code itself.
+  const match = content.match(
+    /^\\r?\\n?\x60\x60\x60(?:[a-zA-Z0-9_+.-]+)?[ \\t]*\\r?\\n([\\s\\S]*?)\\r?\\n\x60\x60\x60[ \\t]*(?:\\r?\\n)?$/
   );
 
-  return match ? match[1] : trimmed;
+  return match ? match[1] : content;
 }
 
 /**
