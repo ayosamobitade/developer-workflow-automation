@@ -1289,6 +1289,22 @@ async function handlePromptMessage(message) {
                     };
                 }
 
+                const markerDiagnostics = expectedOutputIds.map((outputId) => {
+                    const startMarker = "<<<PROMPTFLOW_OUTPUT_START:" + outputId + ">>>";
+                    const endMarker = "<<<PROMPTFLOW_OUTPUT_END:" + outputId + ">>>";
+                    return {
+                        outputId,
+                        startCount: streamedResponse.text.split(startMarker).length - 1,
+                        endCount: streamedResponse.text.split(endMarker).length - 1,
+                    };
+                });
+                console.warn("[PromptFlow] Stream response marker diagnostics.", {
+                    length: streamedResponse.text.length,
+                    expectedOutputIds,
+                    markers: markerDiagnostics,
+                    startsWithMarker: streamedResponse.text.trimStart().startsWith("<<<PROMPTFLOW_OUTPUT_START:"),
+                    endsWithMarker: streamedResponse.text.trimEnd().endsWith(">>>"),
+                });
                 lastError = new Error("ChatGPT's completed response stream was missing one or more required output blocks.");
             } catch (error) {
                 lastError = error;
