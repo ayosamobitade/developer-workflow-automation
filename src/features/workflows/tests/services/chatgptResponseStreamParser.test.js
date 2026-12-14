@@ -49,6 +49,6 @@ test("records parser diagnostics without exposing response text", () => {
     const parser = createChatGPTResponseParser();
     parser.push(event({ v: [{ p: "/message/content/parts/0", o: "replace", v: "private source" }] }));
     const diagnostics = parser.diagnostics();
-    assert.equal(diagnostics.textLength, 13);
+    assert.equal(diagnostics.textLength, 14);
     assert.equal(JSON.stringify(diagnostics).includes("private source"), false);
 });
