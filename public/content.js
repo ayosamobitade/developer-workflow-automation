@@ -1158,8 +1158,8 @@ function hasCompleteDependencyContextAcknowledgement(responseText, prompt) {
         typeof responseText !== "string" ||
         typeof prompt !== "string" ||
         !prompt.includes("PROMPTFLOW ADDITIONAL SOURCE FILE") ||
-        !/<<<PROMPTFLOW_DEPENDENCY_SOURCE_START:[^\\n]+>>>/.test(prompt) ||
-        !/<<<PROMPTFLOW_DEPENDENCY_SOURCE_END:[^\\n]+>>>/.test(prompt)
+        !prompt.includes("<<<PROMPTFLOW_DEPENDENCY_SOURCE_START:") ||
+        !prompt.includes("<<<PROMPTFLOW_DEPENDENCY_SOURCE_END:")
     ) {
         return false;
     }
