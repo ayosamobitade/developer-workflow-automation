@@ -16,21 +16,20 @@ const definition = {
 };
 
 test("removes a Python label placed on its own line inside an outer fence", () => {
-  const response = ```
-\`\`\`
-Python
-from datetime import date
-class ExampleSelector:
-    pass
-\`\`\`
-```;
+  const response = [
+    "```",
+    "Python",
+    "from datetime import date",
+    "class ExampleSelector:",
+    "    pass",
+    "```",
+  ].join("\n");
 
   assert.equal(
     stripOuterCodeFence(response),
     "from datetime import date\nclass ExampleSelector:\n    pass"
   );
 });
-
 test("removes a Python label when it appears in the extracted marker block", () => {
   const response = [
     "<<<PROMPTFLOW_OUTPUT_START:selector>>>",
