@@ -1608,7 +1608,7 @@ async function handlePromptMessage(message) {
 
                 const streamedResponse = await responseCapture.promise;
                 if (hasCompleteWorkflowResponse(streamedResponse.text, expectedOutputIds, prompt)) {
-                    if (expectedOutputIds.length > 0) {
+                    if (expectedOutputIds.length > 0 && hasCompleteWorkflowOutput(streamedResponse.text, expectedOutputIds)) {
                         try {
                             const integrityResult = await waitForRenderedOutputIntegrity({
                                 previousSnapshot,
