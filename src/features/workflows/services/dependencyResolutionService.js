@@ -79,5 +79,7 @@ export function buildDependencyContextPrompt(request, content) {
         `<<<PROMPTFLOW_DEPENDENCY_SOURCE_END:${path}>>>`,
         "",
         "I will now resend the exact prompt instruction that was interrupted. Follow that next instruction using this source file.",
+        "Before the next instruction arrives, acknowledge that you received the complete source by replying with this exact marker on its own line:",
+        "<<<PROMPTFLOW_DEPENDENCY_CONTEXT_ACK>>>",
     ].filter(Boolean).join("\n");
 }
