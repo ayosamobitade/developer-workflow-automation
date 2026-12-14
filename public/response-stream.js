@@ -110,17 +110,70 @@
     function createCaptureState(captureId) {
         return {
             captureId,
-
             text: "",
             sawContent: false,
-
             status: null,
             endTurn: false,
             isComplete: false,
-
             terminalSeen: false,
             startedAt: Date.now(),
+            diagnostics: {
+                eventNames: {},
+                dataTypes: {},
+                patchPaths: {},
+                patchOperations: {},
+                patchValueTypes: {},
+                messageRoles: {},
+                messageTypes: {},
+                eventCount: 0,
+                patchCount: 0,
+            },
         };
+    }
+
+    function recordEventDiagnostics(state, eventName, data) {
+        const diagnostics = state.diagnostics;
+        const type = typeof data?.type === "string" ? data.type : "(no data.type)";
+        diagnostics.eventCount += 1;
+        diagnostics.eventNames[eventName || "(no event)"] =
+            (diagnostics.eventNames[eventName || "(no event)"] || 0) + 1;
+        diagnostics.dataTypes[type] = (diagnostics.dataTypes[type] || 0) + 1;
+
+        const inspectMessage = (message) => {
+            if (!message || typeof message !== "object") return;
+            if (typeof message.author?.role === "string") {
+                const role = message.author.role;
+                diagnostics.messageRoles[role] = (diagnostics.messageRoles[role] || 0) + 1;
+            }
+            if (typeof message.message_type === "string") {
+                const messageType = message.message_type;
+                diagnostics.messageTypes[messageType] =
+                    (diagnostics.messageTypes[messageType] || 0) + 1;
+            }
+        };
+
+        inspectMessage(data.message);
+        inspectMessage(data);
+
+        const recordPatch = (patch) => {
+            if (!patch || typeof patch !== "object") return;
+            diagnostics.patchCount += 1;
+            const path = typeof patch.p === "string" ? patch.p : "(no path)";
+            const operation = typeof patch.o === "string" ? patch.o : "(no operation)";
+            const valueType = Array.isArray(patch.v) ? "array" : typeof patch.v;
+            diagnostics.patchPaths[path] = (diagnostics.patchPaths[path] || 0) + 1;
+            diagnostics.patchOperations[operation] =
+                (diagnostics.patchOperations[operation] || 0) + 1;
+            diagnostics.patchValueTypes[valueType] =
+                (diagnostics.patchValueTypes[valueType] || 0) + 1;
+            inspectMessage(patch.v);
+        };
+
+        if (Array.isArray(data?.v)) {
+            for (const patch of data.v) recordPatch(patch);
+        } else {
+            recordPatch(data);
+        }
     }
 
     /*
@@ -256,6 +309,7 @@
             completedAt: Date.now(),
             duration: Date.now() - state.startedAt,
             source: "chatgpt_stream",
+            diagnostics: state.diagnostics,
         };
     }
 
@@ -314,6 +368,7 @@
             }
 
             const { eventName, data } = parsed;
+            recordEventDiagnostics(state, eventName, data);
 
             if (
                 data.type === "message_stream_complete"
@@ -331,6 +386,7 @@
                         isComplete: state.isComplete,
                         sawContent: state.sawContent,
                         textLength: state.text.length,
+                        diagnostics: state.diagnostics,
                     }
                 );
 
