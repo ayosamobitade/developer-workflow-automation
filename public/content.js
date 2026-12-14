@@ -1305,8 +1305,37 @@ async function handlePromptMessage(message) {
                 });
 
                 if (!hasCompleteWorkflowResponse(streamedResponse.text, expectedOutputIds)) {
+                    // Dependency requests are control-flow messages. Preserve the
+                    // previously working recovery path for those requests only.
+                    // Generated file contents must still come exclusively from SSE.
+                    const recoveredDependencyResponse =
+                        await waitForAssistantResponseRecovery({
+                            previousSnapshot,
+                            expectedOutputIds: [],
+                            timeout: RESPONSE_TIMEOUT_MS,
+                        });
+
+                    if (
+                        recoveredDependencyResponse &&
+                        hasCompleteDependencyRequest(recoveredDependencyResponse.text)
+                    ) {
+                        console.warn(
+                            "[PromptFlow] Recovered a dependency request from the rendered response; file contents remain SSE-only.",
+                            {
+                                attempt,
+                                length: recoveredDependencyResponse.text.length,
+                            }
+                        );
+
+                        return {
+                            success: true,
+                            message: "ChatGPT completed its dependency request.",
+                            response: recoveredDependencyResponse,
+                        };
+                    }
+
                     throw new Error(
-                        "ChatGPT's SSE stream completed, but PromptFlow could not reconstruct all required output markers. No DOM fallback or file write was attempted. Inspect the SSE diagnostics to identify the missing event or patch format."
+                        "ChatGPT's SSE stream completed, but PromptFlow could not reconstruct the required output markers. Dependency-request recovery also failed. Inspect the SSE diagnostics to identify the missing event or patch format."
                     );
                 }
 
