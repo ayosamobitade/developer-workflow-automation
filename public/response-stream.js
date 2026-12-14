@@ -490,6 +490,7 @@
 
     window.fetch = async function (...args) {
         const request = getRequestDetails(args[0]);
+        const effectiveMethod = String(args[1]?.method || request?.method || "GET").toUpperCase();
         const captureId = request?.sameOrigin ? armedCaptureId : null;
 
         let response;
@@ -513,12 +514,15 @@
             const contentType = response.headers.get("content-type") || "";
             console.debug("[PromptFlow] Observed same-origin fetch while armed.", {
                 url: request.url,
-                method: request.method,
+                method: effectiveMethod,
                 status: response.status,
                 contentType,
             });
 
-            if (contentType.toLowerCase().includes("text/event-stream")) {
+            if (
+                effectiveMethod === "POST" &&
+                contentType.toLowerCase().includes("text/event-stream")
+            ) {
                 // Claim the first same-origin SSE response after the prompt is
                 // sent. The SSE parser below verifies that it is an assistant
                 // response before returning it to the extension.
