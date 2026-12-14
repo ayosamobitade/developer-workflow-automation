@@ -40,6 +40,30 @@ function countOccurrences(source, marker) {
  *
  * Internal code fences are preserved.
  */
+function stripLeadingPythonLabel(content) {
+  // Some ChatGPT responses put the language label on its own line inside
+  // the fence instead of attaching it to the opening fence:
+  //
+  // ```
+  // Python
+  // from ...
+  // ```
+  //
+  // That label is presentation metadata, not part of the Python source.
+  // Require a recognisable Python statement on the next line so a real
+  // first-line identifier is not silently discarded.
+  return content.replace(
+    /^(?:python|py)[ \t]*\r?\n(?=\s*(?:from\s|import\s|class\s|def\s|async\s+def\s|@|#|"""|'''))/i,
+    ""
+  );
+}
+
+/**
+ * Removes a Markdown code fence only when it wraps the entire output.
+ *
+ * Internal code fences are preserved. Also removes a standalone Python
+ * language label when ChatGPT places it on the line after the opening fence.
+ */
 export function stripOuterCodeFence(content) {
   const trimmed = content.trim();
 
@@ -47,7 +71,9 @@ export function stripOuterCodeFence(content) {
     /^```(?:[a-zA-Z0-9_+.-]+)?[ \t]*\r?\n([\s\S]*?)\r?\n```$/
   );
 
-  return match ? match[1] : trimmed;
+  const extracted = match ? match[1] : trimmed;
+
+  return stripLeadingPythonLabel(extracted);
 }
 
 /**
