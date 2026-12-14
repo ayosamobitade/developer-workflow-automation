@@ -1297,9 +1297,31 @@ async function handlePromptMessage(message) {
                 // The ChatGPT SSE response is the sole source of generated
                 // file content. Never replace it with rendered DOM text.
                 const streamedResponse = await responseCapture.promise;
+                const capturedText = streamedResponse.text || "";
+                const outputMarkerDiagnostics = expectedOutputIds.map((outputId) => {
+                    const startMarker = "<<<PROMPTFLOW_OUTPUT_START:" + outputId + ">>>";
+                    const endMarker = "<<<PROMPTFLOW_OUTPUT_END:" + outputId + ">>>";
+                    return {
+                        outputId,
+                        startCount: capturedText.split(startMarker).length - 1,
+                        endCount: capturedText.split(endMarker).length - 1,
+                        startIndex: capturedText.indexOf(startMarker),
+                        endIndex: capturedText.indexOf(endMarker),
+                    };
+                });
+                const markerLikeMatches = Array.from(
+                    capturedText.matchAll(/PROMPTFLOW_[A-Z_]+/g)
+                ).slice(0, 30).map((match) => ({
+                    marker: match[0],
+                    index: match.index,
+                }));
+
                 console.info("[PromptFlow] ChatGPT SSE response captured.", {
                     attempt,
-                    streamTextLength: streamedResponse.text?.length || 0,
+                    streamTextLength: capturedText.length,
+                    expectedOutputIds,
+                    outputMarkerDiagnostics,
+                    markerLikeMatches,
                     duration: streamedResponse.duration,
                     diagnostics: streamedResponse.diagnostics,
                 });
