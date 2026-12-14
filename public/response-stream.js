@@ -391,6 +391,18 @@
                 );
 
                 state.terminalSeen = true;
+
+                // ChatGPT can emit message_stream_complete without a separate
+                // /message/metadata is_complete patch. Treat the terminal event
+                // as completion confirmation only when the assistant message
+                // also reports a successful status and a completed turn.
+                if (
+                    state.status === "finished_successfully" &&
+                    state.endTurn === true
+                ) {
+                    state.isComplete = true;
+                }
+
                 return;
             }
 
