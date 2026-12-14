@@ -1322,6 +1322,8 @@ async function handlePromptMessage(message) {
                     expectedOutputIds,
                     outputMarkerDiagnostics,
                     markerLikeMatches,
+                    capturedTextStart: capturedText.slice(0, 240),
+                    capturedTextEnd: capturedText.slice(-180),
                     duration: streamedResponse.duration,
                     diagnostics: streamedResponse.diagnostics,
                 });
