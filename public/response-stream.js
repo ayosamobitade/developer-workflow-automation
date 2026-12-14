@@ -15,6 +15,15 @@
     window.__PROMPTFLOW_STREAM_OBSERVER__ = true;
 
     let armedCaptureId = null;
+    let armedTimer = null;
+    const SSE_DISCOVERY_TIMEOUT_MS = 45000;
+
+    function clearArmedTimer() {
+        if (armedTimer) {
+            clearTimeout(armedTimer);
+            armedTimer = null;
+        }
+    }
 
     function sendToContent(type, captureId, payload = {}) {
         window.postMessage(
@@ -443,7 +452,17 @@
             message.type === "ARM" &&
             typeof message.captureId === "string"
         ) {
+            clearArmedTimer();
             armedCaptureId = message.captureId;
+
+            armedTimer = setTimeout(() => {
+                if (armedCaptureId !== message.captureId) return;
+                armedCaptureId = null;
+                armedTimer = null;
+                sendToContent("ERROR", message.captureId, {
+                    error: "No same-origin SSE response was detected after sending the prompt. PromptFlow will use rendered-response recovery.",
+                });
+            }, SSE_DISCOVERY_TIMEOUT_MS);
 
             console.info("[PromptFlow] MAIN received ARM.", {
                 captureId: armedCaptureId,
@@ -458,6 +477,7 @@
             message.captureId === armedCaptureId
         ) {
             console.info("[PromptFlow] MAIN received CANCEL.");
+            clearArmedTimer();
             armedCaptureId = null;
         }
     });
@@ -502,6 +522,7 @@
                 // Claim the first same-origin SSE response after the prompt is
                 // sent. The SSE parser below verifies that it is an assistant
                 // response before returning it to the extension.
+                clearArmedTimer();
                 armedCaptureId = null;
 
                 console.info("[PromptFlow] SSE response detected; capturing.", {
@@ -518,6 +539,58 @@
         }
 
         return response;
+    };
+
+    /*
+     * XHR DIAGNOSTICS
+     *
+     * ChatGPT may move a request from fetch to XMLHttpRequest. We do not
+     * consume or modify XHR responses here; we only log matching activity
+     * while a capture is armed so the transport can be identified safely.
+     */
+
+    const originalXHROpen = XMLHttpRequest.prototype.open;
+    const originalXHRSend = XMLHttpRequest.prototype.send;
+
+    XMLHttpRequest.prototype.open = function (method, url, ...rest) {
+        try {
+            const parsedUrl = new URL(String(url), location.href);
+            this.__promptFlowRequestDetails = {
+                method: String(method || "GET").toUpperCase(),
+                url: parsedUrl.href,
+                sameOrigin: parsedUrl.origin === location.origin,
+            };
+        } catch {
+            this.__promptFlowRequestDetails = null;
+        }
+
+        return Reflect.apply(originalXHROpen, this, [method, url, ...rest]);
+    };
+
+    XMLHttpRequest.prototype.send = function (...args) {
+        const request = this.__promptFlowRequestDetails;
+
+        if (armedCaptureId && request?.sameOrigin) {
+            const captureId = armedCaptureId;
+            this.addEventListener("loadend", () => {
+                let contentType = "";
+                try {
+                    contentType = this.getResponseHeader("content-type") || "";
+                } catch {
+                    // The request may have been blocked or aborted.
+                }
+
+                console.debug("[PromptFlow] Observed same-origin XHR while armed.", {
+                    url: request.url,
+                    method: request.method,
+                    status: this.status,
+                    contentType,
+                    captureId,
+                });
+            }, { once: true });
+        }
+
+        return Reflect.apply(originalXHRSend, this, args);
     };
 
     console.log(
