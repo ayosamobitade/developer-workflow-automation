@@ -1156,6 +1156,7 @@ async function waitForRenderedOutputIntegrity({
 
         const newCandidates = candidates.filter((candidate) =>
             !previousCandidates.some((previous) =>
+                previous.element === candidate.element &&
                 previous.text === candidate.text
             )
         );
