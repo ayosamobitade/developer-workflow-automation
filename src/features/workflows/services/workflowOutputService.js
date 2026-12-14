@@ -48,7 +48,7 @@ export function stripOuterCodeFence(content) {
   // The protocol places both fences inside the output markers.
   // Remove only that wrapper; never trim the source code itself.
   const match = content.match(
-    /^\\r?\\n?\x60\x60\x60(?:[a-zA-Z0-9_+.-]+)?[ \\t]*\\r?\\n([\\s\\S]*?)\\r?\\n\x60\x60\x60[ \\t]*(?:\\r?\\n)?$/
+    /^\r?\n?\x60\x60\x60(?:[a-zA-Z0-9_+.-]+)?[ \t]*\r?\n([\s\S]*?)\r?\n\x60\x60\x60[ \t]*(?:\r?\n)?$/
   );
 
   return match ? match[1] : content;
