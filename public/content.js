@@ -1153,12 +1153,30 @@ function hasCompleteDependencyRequest(responseText) {
     );
 }
 
-function hasCompleteWorkflowResponse(responseText, expectedOutputIds) {
-    // A dependency request is a complete control-flow response, not a
-    // malformed implementation. Return it immediately so the dependency
-    // resolver can fetch/generate the file before the original prompt resumes.
+function hasCompleteDependencyContextAcknowledgement(responseText, prompt) {
+    if (
+        typeof responseText !== "string" ||
+        typeof prompt !== "string" ||
+        !prompt.includes("PROMPTFLOW ADDITIONAL SOURCE FILE") ||
+        !/<<<PROMPTFLOW_DEPENDENCY_SOURCE_START:[^\\n]+>>>/.test(prompt) ||
+        !/<<<PROMPTFLOW_DEPENDENCY_SOURCE_END:[^\\n]+>>>/.test(prompt)
+    ) {
+        return false;
+    }
+
+    const acknowledgement = "<<<PROMPTFLOW_DEPENDENCY_CONTEXT_ACK>>>";
+    return (
+        responseText.split(acknowledgement).length - 1 === 1 &&
+        responseText.trim().endsWith(acknowledgement)
+    );
+}
+
+function hasCompleteWorkflowResponse(responseText, expectedOutputIds, prompt = "") {
+    // Dependency requests and explicit source-context acknowledgements are
+    // control-flow responses. Neither is treated as generated file content.
     return (
         hasCompleteDependencyRequest(responseText) ||
+        hasCompleteDependencyContextAcknowledgement(responseText, prompt) ||
         hasCompleteWorkflowOutput(responseText, expectedOutputIds)
     );
 }
@@ -1267,6 +1285,7 @@ function createResponseCapture({ responseTimeout = RESPONSE_TIMEOUT_MS } = {}) {
 async function waitForAssistantResponseRecovery({
     previousSnapshot,
     expectedOutputIds,
+    prompt,
     timeout = RESPONSE_TIMEOUT_MS,
 }) {
     const startedAt = Date.now();
@@ -1307,7 +1326,7 @@ async function waitForAssistantResponseRecovery({
         );
 
         const completeCandidates = newCandidates.filter((candidate) =>
-            hasCompleteWorkflowResponse(candidate.text, expectedOutputIds)
+            hasCompleteWorkflowResponse(candidate.text, expectedOutputIds, prompt)
         );
 
         // A complete candidate wins even if another response wrapper appears
@@ -1334,7 +1353,8 @@ async function waitForAssistantResponseRecovery({
             } else if (now - lastChangeAt >= RESPONSE_RECOVERY_STABILITY_MS) {
                 const complete = hasCompleteWorkflowResponse(
                     selected.text,
-                    expectedOutputIds
+                    expectedOutputIds,
+                    prompt
                 );
 
                 console.info(
@@ -1477,7 +1497,7 @@ async function handlePromptMessage(message) {
                 promptWasSent = sent.sent;
 
                 const streamedResponse = await responseCapture.promise;
-                if (hasCompleteWorkflowResponse(streamedResponse.text, expectedOutputIds)) {
+                if (hasCompleteWorkflowResponse(streamedResponse.text, expectedOutputIds, prompt)) {
                     console.info("[PromptFlow] Captured complete source directly from ChatGPT's response stream.", {
                         attempt,
                         length: streamedResponse.text.length,
@@ -1511,6 +1531,7 @@ async function handlePromptMessage(message) {
             const recoveredResponse = await waitForAssistantResponseRecovery({
                 previousSnapshot,
                 expectedOutputIds,
+                prompt,
                 timeout: RESPONSE_TIMEOUT_MS,
             });
 
