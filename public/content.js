@@ -1406,7 +1406,7 @@ async function handlePromptMessage(message) {
                 return {
                     success: true,
                     message: "ChatGPT completed its response.",
-                    response: streamedResponse,
+                    response: responseForWorkflow,
                 };
             } catch (error) {
                 lastError = error;
