@@ -983,6 +983,37 @@ function hasCompleteWorkflowOutput(responseText, expectedOutputIds) {
     });
 }
 
+/**
+ * Repairs the narrowly identifiable case where the first SSE text fragment
+ * begins with the first expected output marker but is missing its three
+ * opening angle brackets. This only repairs the framing marker; file content
+ * remains sourced exclusively from the captured SSE response.
+ */
+function repairTruncatedLeadingOutputMarker(responseText, expectedOutputIds) {
+    if (
+        typeof responseText !== "string" ||
+        !responseText ||
+        !Array.isArray(expectedOutputIds) ||
+        expectedOutputIds.length === 0
+    ) {
+        return responseText;
+    }
+
+    const firstOutputId = expectedOutputIds[0];
+    const startMarker = "<<<PROMPTFLOW_OUTPUT_START:" + firstOutputId + ">>>";
+    const endMarker = "<<<PROMPTFLOW_OUTPUT_END:" + firstOutputId + ">>>";
+
+    if (
+        responseText.startsWith(startMarker.slice(3)) &&
+        !responseText.includes(startMarker) &&
+        responseText.split(endMarker).length - 1 === 1
+    ) {
+        return "<<<" + responseText;
+    }
+
+    return responseText;
+}
+
 function hasCompleteDependencyRequest(responseText) {
     if (typeof responseText !== "string" || !responseText.trim()) return false;
 
@@ -1298,6 +1329,14 @@ async function handlePromptMessage(message) {
                 // file content. Never replace it with rendered DOM text.
                 const streamedResponse = await responseCapture.promise;
                 const capturedText = streamedResponse.text || "";
+                const repairedText = repairTruncatedLeadingOutputMarker(
+                    capturedText,
+                    expectedOutputIds
+                );
+                const leadingMarkerRepairApplied = repairedText !== capturedText;
+                const responseForWorkflow = leadingMarkerRepairApplied
+                    ? { ...streamedResponse, text: repairedText }
+                    : streamedResponse;
                 const outputMarkerDiagnostics = expectedOutputIds.map((outputId) => {
                     const startMarker = "<<<PROMPTFLOW_OUTPUT_START:" + outputId + ">>>";
                     const endMarker = "<<<PROMPTFLOW_OUTPUT_END:" + outputId + ">>>";
@@ -1322,13 +1361,14 @@ async function handlePromptMessage(message) {
                     expectedOutputIds,
                     outputMarkerDiagnostics,
                     markerLikeMatches,
+                    leadingMarkerRepairApplied,
                     capturedTextStart: capturedText.slice(0, 240),
                     capturedTextEnd: capturedText.slice(-180),
                     duration: streamedResponse.duration,
                     diagnostics: streamedResponse.diagnostics,
                 });
 
-                if (!hasCompleteWorkflowResponse(streamedResponse.text, expectedOutputIds)) {
+                if (!hasCompleteWorkflowResponse(responseForWorkflow.text, expectedOutputIds)) {
                     // Dependency requests are control-flow messages. Preserve the
                     // previously working recovery path for those requests only.
                     // Generated file contents must still come exclusively from SSE.
