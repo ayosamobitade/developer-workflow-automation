@@ -139,7 +139,22 @@ export function extractWorkflowOutputs({
     }
 
     const contentStart = startPosition + startMarker.length;
-    const rawContent = response.slice(contentStart, endPosition);
+    let rawContent = response.slice(contentStart, endPosition);
+
+    // The output protocol places each marker on its own line. Remove only
+    // those marker-separating line endings; preserve all source whitespace.
+    if (rawContent.startsWith("\r\n")) {
+      rawContent = rawContent.slice(2);
+    } else if (rawContent.startsWith("\n") || rawContent.startsWith("\r")) {
+      rawContent = rawContent.slice(1);
+    }
+
+    if (rawContent.endsWith("\r\n")) {
+      rawContent = rawContent.slice(0, -2);
+    } else if (rawContent.endsWith("\n") || rawContent.endsWith("\r")) {
+      rawContent = rawContent.slice(0, -1);
+    }
+
     const content = stripOuterCodeFence(rawContent);
 
     if (!content.trim()) {
