@@ -291,6 +291,7 @@ async function runWorkflow(message) {
         projectId,
         workingDirectory = "",
         readToken,
+        projectReadToken,
         writeToken,
         sourceModes = {},
         additionalInstructions = {},
@@ -308,7 +309,7 @@ async function runWorkflow(message) {
         throw new Error("A valid ChatGPT tab ID is required.");
     }
 
-    if (!projectId || !readToken || !writeToken) {
+    if (!projectId || !readToken || !projectReadToken || !writeToken) {
         throw new Error(
             "Project authorization is incomplete. Reauthorize project access and try again."
         );
@@ -351,6 +352,19 @@ async function runWorkflow(message) {
                 workingDirectory,
                 readToken,
                 path,
+            }),
+
+            readDependencyFile: (path) => readProjectFile({
+                projectId,
+                workingDirectory: "",
+                readToken: projectReadToken,
+                path,
+            }),
+
+            listDependencyFiles: () => listProjectFiles({
+                projectId,
+                workingDirectory: "",
+                readToken: projectReadToken,
             }),
 
             writeFile: (path, content) => writeProjectFile({
@@ -447,6 +461,7 @@ async function runBatch(message) {
         projectId,
         workingDirectory = "",
         readToken,
+        projectReadToken,
         writeToken,
     } = message;
 
@@ -462,7 +477,7 @@ async function runBatch(message) {
         throw new Error("A valid ChatGPT tab ID is required.");
     }
 
-    if (!projectId || !readToken || !writeToken) {
+    if (!projectId || !readToken || !projectReadToken || !writeToken) {
         throw new Error(
             "Project authorization is incomplete. Reauthorize project access and try again."
         );
