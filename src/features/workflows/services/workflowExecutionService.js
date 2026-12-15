@@ -707,6 +707,8 @@ export function createWorkflowExecutionController({
         persist,
         preserveOriginalPrompt = true,
         resolvedPaths = new Set(),
+        unavailablePaths = new Set(),
+        requestCount = 0,
     }) {
         if (
             preserveOriginalPrompt &&
@@ -738,12 +740,16 @@ export function createWorkflowExecutionController({
         if (!request) return responseText;
 
         const dependencyPath = normalizeDependencyPath(request.path);
-        if (resolvedPaths.has(dependencyPath)) {
+        requestCount += 1;
+        if (requestCount > 12) {
+            throw new Error("Dependency resolution exceeded the limit of 12 requests.");
+        }
+        if (resolvedPaths.has(dependencyPath) && !unavailablePaths.has(dependencyPath)) {
             throw new Error(
                 `ChatGPT requested dependency "${dependencyPath}" more than once without progressing. Dependency resolution was stopped to prevent an infinite loop.`
             );
         }
-        if (resolvedPaths.size >= 12) {
+        if (!resolvedPaths.has(dependencyPath) && resolvedPaths.size >= 12) {
             throw new Error("Dependency resolution exceeded the limit of 12 files.");
         }
         resolvedPaths.add(dependencyPath);
@@ -782,12 +788,18 @@ export function createWorkflowExecutionController({
             assertNotStopped(shouldStop);
 
             const normalizedRequestedPath = dependencyPath.replace(/\\/g, "/");
-            const matchingPaths = [...projectFiles].filter((candidate) => (
+            const suffixMatches = [...projectFiles].filter((candidate) => (
                 candidate === normalizedRequestedPath ||
                 candidate.endsWith(`/${normalizedRequestedPath}`)
             ));
+            const basename = normalizedRequestedPath.split("/").at(-1);
+            const basenameMatches = suffixMatches.length
+                ? suffixMatches
+                : [...projectFiles].filter((candidate) =>
+                    candidate.split("/").at(-1) === basename
+                );
 
-            const uniqueMatches = [...new Set(matchingPaths)];
+            const uniqueMatches = [...new Set(basenameMatches)];
             if (uniqueMatches.length === 1) {
                 resolvedDependencyPath = uniqueMatches[0];
                 if (resolvedDependencyPath !== dependencyPath) {
@@ -819,6 +831,7 @@ export function createWorkflowExecutionController({
                 "Now follow the next instruction I will send you.",
             ].join("\n");
 
+            unavailablePaths.add(dependencyPath);
             workflow.input.dependencyResolution.dependencies.push({
                 path: dependencyPath,
                 reason: request.reason,
@@ -852,6 +865,8 @@ export function createWorkflowExecutionController({
                 persist,
                 preserveOriginalPrompt,
                 resolvedPaths,
+                unavailablePaths,
+                requestCount,
             });
         }
 
