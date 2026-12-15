@@ -789,13 +789,14 @@ export function createWorkflowExecutionController({
 
             const normalizedRequestedPath = dependencyPath.replace(/\\/g, "/");
             const suffixMatches = [...projectFiles].filter((candidate) => (
-                candidate === normalizedRequestedPath ||
+                candidate !== normalizedRequestedPath &&
                 candidate.endsWith(`/${normalizedRequestedPath}`)
             ));
             const basename = normalizedRequestedPath.split("/").at(-1);
             const basenameMatches = suffixMatches.length
                 ? suffixMatches
                 : [...projectFiles].filter((candidate) =>
+                    candidate !== normalizedRequestedPath &&
                     candidate.split("/").at(-1) === basename
                 );
 
