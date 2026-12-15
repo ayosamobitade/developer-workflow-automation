@@ -1255,6 +1255,9 @@ async function insertAndSendPrompt(prompt, shouldCapture = false) {
         throw new Error("The prompt is in ChatGPT's composer, but its Send button could not be found.");
     }
 
+    // Pause after the Send button is ready, before submitting the next prompt.
+    await delay(1500);
+
     let responseCapture = null;
     if (shouldCapture) {
         responseCapture = createResponseCapture({
