@@ -917,6 +917,8 @@ export function createWorkflowExecutionController({
             persist,
             preserveOriginalPrompt,
             resolvedPaths,
+            unavailablePaths,
+            requestCount,
         });
     }
 
