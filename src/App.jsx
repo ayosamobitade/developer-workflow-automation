@@ -661,9 +661,12 @@ function App() {
     }, [activeTabId, ensureWriteSession, nativeWorkingDirectory]);
 
     const getWorkflowAuthorization = useCallback(async () => {
-        const readToken = await ensureReadSession(nativeProjectId, nativeWorkingDirectory, activeTabId);
-        const writeToken = await ensureWriteSession(nativeProjectId, nativeWorkingDirectory, activeTabId);
-        return { readToken, writeToken };
+        const [readToken, projectReadToken, writeToken] = await Promise.all([
+            ensureReadSession(nativeProjectId, nativeWorkingDirectory, activeTabId),
+            ensureReadSession(nativeProjectId, "", activeTabId),
+            ensureWriteSession(nativeProjectId, nativeWorkingDirectory, activeTabId),
+        ]);
+        return { readToken, projectReadToken, writeToken };
     }, [activeTabId, ensureReadSession, ensureWriteSession, nativeProjectId, nativeWorkingDirectory]);
 
     const ensureWriteAuthorization = useCallback(() => {
