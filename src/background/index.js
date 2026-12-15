@@ -546,6 +546,19 @@ async function runBatch(message) {
                         path,
                     }),
 
+                    readDependencyFile: (path) => readProjectFile({
+                        projectId,
+                        workingDirectory: "",
+                        readToken: projectReadToken,
+                        path,
+                    }),
+
+                    listDependencyFiles: () => listProjectFiles({
+                        projectId,
+                        workingDirectory: "",
+                        readToken: projectReadToken,
+                    }),
+
                     writeFile: (path, content) => writeProjectFile({
                         projectId,
                         workingDirectory,
