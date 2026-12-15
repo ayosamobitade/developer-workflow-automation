@@ -670,8 +670,10 @@ function validateExecutionOptions({
 export function createWorkflowExecutionController({
     definition = DJANGO_MODEL_WORKFLOW,
     readFile,
+    readDependencyFile = readFile,
     writeFile,
     listFiles,
+    listDependencyFiles = listFiles,
     sendPrompt,
     confirmDestinations,
     onStateChange = () => {},
@@ -679,8 +681,10 @@ export function createWorkflowExecutionController({
     shouldStop = () => false,
 }) {
     assertFunction(readFile, "readFile");
+    assertFunction(readDependencyFile, "readDependencyFile");
     assertFunction(writeFile, "writeFile");
     assertFunction(listFiles, "listFiles");
+    assertFunction(listDependencyFiles, "listDependencyFiles");
     assertFunction(sendPrompt, "sendPrompt");
     assertFunction(confirmDestinations, "confirmDestinations");
 
@@ -896,12 +900,9 @@ export function createWorkflowExecutionController({
     async function sendPromptWithDependencies({
         prompt,
         workflow,
-        definition,
-        readFile,
-        writeFile,
-        listFiles,
+        readDependencyFile,
+        listDependencyFiles,
         sendPrompt,
-        sourceModes,
         shouldStop,
         emit,
         tabId,
@@ -960,10 +961,9 @@ export function createWorkflowExecutionController({
             requiredFor: request.requiredFor,
         });
 
-        let dependency = await readFile(dependencyPath);
-
-        // Only a confirmed "not found" result may enter the create path.
-        // A read/permission error must never be mistaken for an empty file.
+        // First try the requested project-relative path. Dependency reads use
+        // a project-root read capability; normal source reads remain app-scoped.
+        let dependency = await readDependencyFile(dependencyPath);
         if (
             dependency &&
             dependency.exists !== false &&
@@ -975,133 +975,100 @@ export function createWorkflowExecutionController({
             );
         }
 
+        let resolvedDependencyPath = dependencyPath;
         let dependencyContent = dependency?.content || "";
 
+        // If the exact path is absent or empty, search the complete registered
+        // project. Only a single unambiguous suffix match may be used.
         if (!dependencyContent.trim()) {
-            emit("dependency_generation_started", {
-                path: dependencyPath,
-                wasEmpty: Boolean(dependency && typeof dependency.content === "string"),
-            });
-
-            const projectFiles = normalizeFileList(await listFiles());
+            const projectFiles = normalizeFileList(await listDependencyFiles());
             assertNotStopped(shouldStop);
 
-            const { task, output } = findDependencyOutput({
-                workflow,
-                definition,
-                dependencyPath,
-                projectFiles: [...projectFiles],
+            const normalizedRequestedPath = dependencyPath.replace(/\\/g, "/");
+            const matchingPaths = [...projectFiles].filter((candidate) => (
+                candidate === normalizedRequestedPath ||
+                candidate.endsWith(`/${normalizedRequestedPath}`)
+            ));
+
+            const uniqueMatches = [...new Set(matchingPaths)];
+            if (uniqueMatches.length === 1) {
+                resolvedDependencyPath = uniqueMatches[0];
+                if (resolvedDependencyPath !== dependencyPath) {
+                    dependency = await readDependencyFile(resolvedDependencyPath);
+                    if (
+                        dependency &&
+                        dependency.exists !== false &&
+                        typeof dependency.content !== "string"
+                    ) {
+                        throw new Error(
+                            dependency.error ||
+                            `Could not safely inspect dependency file "${resolvedDependencyPath}".`
+                        );
+                    }
+                    dependencyContent = dependency?.content || "";
+                }
+            } else if (uniqueMatches.length > 1) {
+                emit("dependency_lookup_ambiguous", {
+                    path: dependencyPath,
+                    matches: uniqueMatches.slice(0, 10),
+                });
+            }
+        }
+
+        if (!dependencyContent.trim()) {
+            const unavailableMessage = [
+                `The dependency file "${dependencyPath}" you requested is currently not available in the project.`,
+                "Do not request this dependency again. Proceed using the available context and make the best possible implementation.",
+                "Now follow the next instruction I will send you.",
+            ].join("\n");
+
+            workflow.input.dependencyResolution.dependencies.push({
+                path: dependencyPath,
+                reason: request.reason,
+                requiredFor: request.requiredFor,
+                unavailable: true,
+                content: "",
+            });
+            workflow.input.dependencyResolution.requestedPath = null;
+            workflow.input.dependencyResolution.status = "dependency_unavailable";
+            await persist(tabId, workflow);
+
+            emit("dependency_file_unavailable", {
+                path: dependencyPath,
+                originalPromptResent: true,
             });
 
-            // Reuse the exact task-specific instruction and source contract
-            // already used by the normal workflow, but request only this output.
-            const dependencyTask = {
-                ...task,
-                outputs: [output],
-            };
-            const dependencyDefinition = {
-                ...definition,
-                tasks: definition.tasks.map((item) =>
-                    item.id === task.id ? dependencyTask : item
-                ),
-            };
+            // Keep the notice and original instruction as separate messages.
+            await sendPrompt(unavailableMessage);
+            assertNotStopped(shouldStop);
 
-            const { sourceContents, sourcePaths } = await loadTaskSources({
+            return sendPromptWithDependencies({
+                prompt,
                 workflow,
-                task: dependencyTask,
-                readFile,
-                sourceModes,
-            });
-
-            const dependencyPrompt = generateWorkflowPrompt({
-                workflow,
-                taskId: task.id,
-                sourceContents,
-                sourcePaths,
-                destinationHints: {
-                    [output.id]: dependencyPath,
-                },
-                additionalInstructions: [
-                    "DEPENDENCY SUBTASK SCOPE",
-                    request.reason ? `Why this dependency is required: ${request.reason}` : "",
-                    request.requiredFor ? `Used by: ${request.requiredFor}` : "",
-                    "Generate ONLY the single requested dependency output listed below. The normal task instruction may describe other outputs; do not generate, modify, or return any of those other outputs during this dependency subtask.",
-                    `Only output ID: ${output.id}`,
-                    `Only destination path: ${dependencyPath}`,
-                    "Use the normal task instruction and supplied source files for this one output. Return it using the exact output markers supplied in EXPECTED OUTPUTS.",
-                ].join("\n"),
-                definition: dependencyDefinition,
-            });
-
-            const generatedResponse = await sendPromptWithDependencies({
-                prompt: dependencyPrompt,
-                workflow,
-                definition,
-                readFile,
-                writeFile,
-                listFiles,
+                readDependencyFile,
+                listDependencyFiles,
                 sendPrompt,
-                sourceModes,
                 shouldStop,
                 emit,
                 tabId,
-                taskId: taskId,
+                taskId,
                 persist,
-                preserveOriginalPrompt: false,
+                preserveOriginalPrompt,
                 resolvedPaths,
             });
-
-            const generated = extractWorkflowOutputs({
-                response: generatedResponse,
-                taskId: task.id,
-                definition: dependencyDefinition,
-            }).outputs.find((item) => item.outputId === output.id);
-
-            if (!generated || !generated.content.trim()) {
-                throw new Error(
-                    `ChatGPT did not generate valid content for dependency "${dependencyPath}".`
-                );
-            }
-
-            const writeResult = await writeFile(
-                dependencyPath,
-                generated.content
-            );
-            if (writeResult && typeof writeResult === "object" && writeResult.ok === false) {
-                throw new Error(
-                    writeResult.error ||
-                    `Could not save generated dependency "${dependencyPath}".`
-                );
-            }
-
-            dependency = await readFile(dependencyPath);
-            if (
-                !dependency ||
-                typeof dependency.content !== "string" ||
-                dependency.content !== generated.content
-            ) {
-                throw new Error(
-                    `Generated dependency "${dependencyPath}" could not be verified after saving.`
-                );
-            }
-
-            dependencyContent = dependency.content;
-            emit("dependency_generation_completed", {
-                path: dependencyPath,
-                taskId: task.id,
-                outputId: output.id,
-            });
-        } else {
-            emit("dependency_file_found", {
-                path: dependencyPath,
-                contentLength: dependencyContent.length,
-            });
         }
+
+        emit("dependency_file_found", {
+            path: resolvedDependencyPath,
+            requestedPath: dependencyPath,
+            contentLength: dependencyContent.length,
+        });
 
         assertNotStopped(shouldStop);
 
         workflow.input.dependencyResolution.dependencies.push({
-            path: dependencyPath,
+            path: resolvedDependencyPath,
+            requestedPath: dependencyPath,
             reason: request.reason,
             requiredFor: request.requiredFor,
             content: dependencyContent,
@@ -1113,24 +1080,24 @@ export function createWorkflowExecutionController({
         // The dependency is a separate ChatGPT message. Do not append its
         // contents to the original prompt: resend that exact prompt next.
         await sendPrompt(
-            buildDependencyContextPrompt(request, dependencyContent)
+            buildDependencyContextPrompt(
+                { ...request, path: resolvedDependencyPath },
+                dependencyContent
+            )
         );
         assertNotStopped(shouldStop);
 
         emit("dependency_provided", {
-            path: dependencyPath,
+            path: resolvedDependencyPath,
             originalPromptResent: true,
         });
 
         return sendPromptWithDependencies({
             prompt,
             workflow,
-            definition,
-            readFile,
-            writeFile,
-            listFiles,
+            readDependencyFile,
+            listDependencyFiles,
             sendPrompt,
-            sourceModes,
             shouldStop,
             emit,
             tabId,
@@ -1140,7 +1107,6 @@ export function createWorkflowExecutionController({
             resolvedPaths,
         });
     }
-
 
     async function executeTask({
         tabId,
@@ -1476,12 +1442,9 @@ export function createWorkflowExecutionController({
                 const responseText = await sendPromptWithDependencies({
                     prompt,
                     workflow,
-                    definition,
-                    readFile,
-                    writeFile,
-                    listFiles,
+                    readDependencyFile,
+                    listDependencyFiles,
                     sendPrompt,
-                    sourceModes,
                     shouldStop,
                     emit,
                     tabId,
