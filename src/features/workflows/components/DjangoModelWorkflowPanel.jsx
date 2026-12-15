@@ -1178,10 +1178,11 @@ async function executeWorkflow(initialWorkflow) {
     try {
         const {
             readToken,
+            projectReadToken,
             writeToken,
         } = await getWorkflowAuthorization();
 
-        if (!readToken || !writeToken) {
+        if (!readToken || !projectReadToken || !writeToken) {
             throw new Error(
                 "Project authorization is incomplete."
             );
@@ -1195,6 +1196,7 @@ async function executeWorkflow(initialWorkflow) {
             projectId: runProjectId,
             workingDirectory: runWorkingDirectory,
             readToken,
+            projectReadToken,
             writeToken,
             sourceModes: {
                 model: sourceMode,
@@ -1574,10 +1576,10 @@ async function executeWorkflow(initialWorkflow) {
         }
 
         try {
-            const { readToken, writeToken } =
+            const { readToken, projectReadToken, writeToken } =
                 await getWorkflowAuthorization();
 
-            if (!readToken || !writeToken) {
+            if (!readToken || !projectReadToken || !writeToken) {
                 throw new Error(
                     "Project authorization is incomplete. Reauthorize project access and try again."
                 );
@@ -1591,6 +1593,7 @@ async function executeWorkflow(initialWorkflow) {
                 projectId: nativeProjectId,
                 workingDirectory: nativeWorkingDirectory || "",
                 readToken,
+                projectReadToken,
                 writeToken,
             });
 
